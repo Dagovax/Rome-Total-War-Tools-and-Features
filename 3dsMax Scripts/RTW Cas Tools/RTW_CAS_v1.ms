@@ -1830,7 +1830,45 @@ utility RTWCasTools "RTW Cas Tools"
 		label meshImportSection " === MESHES ===" height:15 tooltip:"The first section applies for importing meshes!" align:#center
 		label animationImportSection " === ANIMATIONS ===" height:15 tooltip:"The section below only applies for animation import!" align:#center
 		radiobuttons importRotationController labels:#("Euler XYZ", "TCB Rotation") width: 140 height:30 tooltip:"Import animation rotation quaternian frames using this controller. Euler XYZ is the newest and most useful when using the 'Curve Editor'"
-		button importAnimation "Import Animation" width:130 height:30 tooltip:"Import .CAS Animation"
+		groupBox animImportClingLine2 width: 130 height:2
+		checkbox animImportAtBegin "Start Frame" width:75 height:15 checked:false tooltip:"Import animation at frame 1, shifting existing keys forward"
+		checkbox animImportAtEnd "End Frame" width:75 height:15 checked:false tooltip:"Append animation after the last existing keyframe"
+		checkbutton animImportSyncPos "Sync Pos" width:50 height:37 offset:[36,-41] tooltip:"Sync the position of the root bone at animation import/export with the currentl scene" enabled:false
+		button importAnimation "Import Animation" width:130 height:30 offset:[0,5] tooltip:"Import .CAS Animation"
+	)
+	
+	-- On checkbox state change
+	on animImportAtBegin changed state do
+	(
+		local checkedState = animImportAtBegin.checked
+		if(checkedState == true and animImportAtEnd.checked == true) then
+		(
+			animImportAtEnd.checked = false
+		) else if (checkedState == true) then
+		(
+			animImportSyncPos.enabled = true
+			animImportSyncPos.checked = true
+		) else
+		(
+			animImportSyncPos.enabled = false
+			animImportSyncPos.checked = false
+		)
+	)
+	on animImportAtEnd changed state do
+	(
+		local checkedState = animImportAtEnd.checked
+		if(checkedState == true and animImportAtBegin.checked == true) then
+		(
+			animImportAtBegin.checked = false
+		) else if (checkedState == true) then
+		(
+			animImportSyncPos.enabled = true
+			animImportSyncPos.checked = true
+		) else
+		(
+			animImportSyncPos.enabled = false
+			animImportSyncPos.checked = false
+		)
 	)
 	
 	-- Start CAS mesh import
@@ -1978,19 +2016,24 @@ utility RTWCasTools "RTW Cas Tools"
 			return null
 		)
 		local boneListCount = boneList.count
+		
 		-- First reset the model from any previous animation
-		for i = 1 to boneListCount do in coordsys parent
+		local needReset = (animImportAtBegin.checked == false) and (animImportAtEnd.checked == false)
+		if(needReset) then
 		(
-			local b = boneList[i]
-			deletekeys b.rotation.controller #allKeys
-			deletekeys b.position.controller #allKeys
-			b.rotation.controller = Euler_XYZ()
-			b.position.controller = Position_XYZ()
-			RTWCas_SetBoneUserParentProperty b false
-			
-			local oldPos = RTWCas_GetBoneUserParentProperty b
-			b.pos = oldPos
-			b.rotation = quat (0.0) (0.0) (0.0)  ( 0.0 ) 
+			for i = 1 to boneListCount do in coordsys parent
+			(
+				local b = boneList[i]
+				deletekeys b.rotation.controller #allKeys
+				deletekeys b.position.controller #allKeys
+				b.rotation.controller = Euler_XYZ()
+				b.position.controller = Position_XYZ()
+				RTWCas_SetBoneUserParentProperty b false
+				
+				local oldPos = RTWCas_GetBoneUserParentProperty b
+				b.pos = oldPos
+				b.rotation = quat (0.0) (0.0) (0.0)  ( 0.0 ) 
+			)
 		)
 		
 		local importFileName = getOpenFileName types:"CAS (*.cas)|*.cas|"
@@ -2055,9 +2098,29 @@ utility RTWCasTools "RTW Cas Tools"
 				format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# self.npbones \t = number of bones as single byte\t\t%\n" numBonesWithPosition (RTWCas_GetPointerPosition casFile) to:logFile
 			)
 			
+			local startingFrame = 1
 			frameRate = 20 -- Set the framerate to 20
-			animationRange = interval 1 numFrames
-			animImportFrameChanged = true			
+			if(animImportAtEnd.checked == true) then
+			(
+				startingFrame = 1 + animationRange.end
+				local endFrame = startingFrame + numFrames
+				animationRange = interval 1 (endFrame - 1)
+			) else if (animImportAtBegin.checked == true) then
+			(
+				local endFrame = animationRange.end + 1 + numFrames
+				animationRange = interval 1 (endFrame - 1)	
+				
+				for i = 1 to boneListCount do in coordsys parent
+				(
+					local b = boneList[i]
+					movekeys b.rotation.controller (numFrames)
+					movekeys b.position.controller (numFrames)
+				)
+			) else
+			(
+				animationRange = interval 1 numFrames	
+			)
+			animImportFrameChanged = true
 			
 			-- Read rotation quaternian per frame
 			for b in boneList do
@@ -2068,6 +2131,7 @@ utility RTWCasTools "RTW Cas Tools"
 			local boneVecs = #()
 			for k = 1 to numFrames do
 			(
+				local currentFrame = ((startingFrame - 1) + k)
 				local animSet = #()
 				for i=1 to numBones do animate on in coordsys boneList[i].parent
 				(					
@@ -2075,15 +2139,15 @@ utility RTWCasTools "RTW Cas Tools"
 					local frameRotZ = ReadFloat casFile
 					local frameRotY = ReadFloat casFile
 					local frameRotW = ReadFloat casFile
-					addnewkey boneList[i].rotation.controller k
+					addnewkey boneList[i].rotation.controller currentFrame
 					
 					if(isCollada) then
 					(
-						at time k boneList[i][3][2].rotation = quat (frameRotX) (frameRotY) (frameRotZ)  ( -frameRotW ) -- animate bone
+						at time currentFrame boneList[i][3][2].rotation = quat (frameRotX) (frameRotY) (frameRotZ)  ( -frameRotW ) -- animate bone
 					)
 					else
 					(
-						at time k boneList[i][3][2].rotation = quat (-frameRotX) (-frameRotY) (frameRotZ)  ( -frameRotW ) -- animate bone
+						at time currentFrame boneList[i][3][2].rotation = quat (-frameRotX) (-frameRotY) (frameRotZ)  ( -frameRotW ) -- animate bone
 					)
 						
 					-- write values to the log
@@ -2164,22 +2228,83 @@ utility RTWCasTools "RTW Cas Tools"
 			
 			-- Read Control Bone Position, and animate first bone
 			local originalPos = RTWCas_GetBoneUserParentProperty boneList[1]
-			local originalPosX = originalPos[1]
-			local originalPosY = originalPos[3] -- Y in max is Z in RTW
-			local originalPosZ = originalPos[2] -- Z in max is Y in RTW
-			for k=1 to numFrames do animate on in coordsys world
+			local syncedPos = false
+			local deltaOffset = [0, 0, 0]
+			if(animImportAtEnd.checked == true and animImportSyncPos.checked == true) then
 			(
+				-- Current end position in scene
+				local sceneRootPos = at time (startingFrame - 1) in coordsys world boneList[1].position
+
+				-- Read *first* frame of the incoming animation for alignment reference
 				local rootPosX = ReadFloat casFile
 				local rootPosY = ReadFloat casFile
 				local rootPosZ = ReadFloat casFile
-				local tmpPos = point3 (originalPosX + rootPosX) (originalPosY + rootPosY) (originalPosZ + rootPosZ)
-				at time (k) boneList[1].position = RTWCas_RTWToMaxVector (tmpPos) isCollada
+				-- Rewind the file pointer back by one frame (3 floats = 12 bytes)
+				fseek casFile -12 #seek_cur
+				local firstImportRootPos = point3 rootPosX rootPosY rootPosZ
+
+				-- Calculate delta offset
+				deltaOffset = sceneRootPos - (RTWCas_RTWToMaxVector firstImportRootPos isCollada)
+				syncedPos = true
+			)
+			local originalPosX = originalPos[1]
+			local originalPosY = originalPos[3] -- Y in max is Z in RTW
+			local originalPosZ = originalPos[2] -- Z in max is Y in RTW
+			
+			for k=1 to numFrames do animate on in coordsys world
+			(
+				local currentFrame = ((startingFrame - 1) + k)
+				local rootPosX = ReadFloat casFile
+				local rootPosY = ReadFloat casFile
+				local rootPosZ = ReadFloat casFile
+				local rawPos = point3 rootPosX rootPosY rootPosZ
+				local finalPos = undefined
+				
+				if (syncedPos) then
+				(
+					finalPos = (RTWCas_RTWToMaxVector rawPos isCollada) + deltaOffset
+				) else
+				(
+					local originalPosX = originalPos[1]
+					local originalPosY = originalPos[3]
+					local originalPosZ = originalPos[2]
+					finalPos = RTWCas_RTWToMaxVector (
+						point3 (originalPosX + rootPosX) (originalPosY + rootPosY) (originalPosZ + rootPosZ)
+					) isCollada
+				)
+				at time currentFrame boneList[1].position = finalPos
 				
 				if(writeLog == true) then
 				(
 					format "\t\t%\t\t%\t\t%\t\t# control bone position xyz at frame =\t%\n" (RTWCas_FormatFloatValue rootPosX 5) (RTWCas_FormatFloatValue rootPosY 5) (RTWCas_FormatFloatValue rootPosZ 5)  (k-1) to:logFile
 				)
 			)
+			
+			-- Change position of previously existing frames to match new last frame
+			if(animImportAtBegin.checked == true and animImportSyncPos.checked == true) then
+			(
+				-- Last imported end position in scene
+				local lastRootPos = at time (numFrames) in coordsys world boneList[1].position
+				local firstExistingPos = at time (numFrames + 1) in coordsys world boneList[1].position
+				-- Calculate delta offset
+				deltaOffset = lastRootPos - firstExistingPos
+				
+				-- Get the keys for the controller
+				local keys = boneList[1].position.controller.keys
+				
+				for k=(numFrames + 1) to animationRange.end do animate on in coordsys world
+				(
+					for key in keys do
+					(
+						if key.time == k then
+						(
+							local finalPos = (at time k boneList[1].position) + deltaOffset
+							at time k boneList[1].position = finalPos
+						)
+					)
+				)
+			)
+			
 			if(writeLog == true) then
 			(
 				format " # -------------------------  End control bone position  ----------------------------  \t\t%\n" (RTWCas_GetPointerPosition casFile) to:logFile
@@ -2274,6 +2399,7 @@ utility RTWCasTools "RTW Cas Tools"
 			local posCounter = 1
 			for k = 1 to numFrames do animate on coordsys parent
 			(
+				local currentFrame = ((startingFrame - 1) + k)
 				local boneIndex = 1
 				for i = 1 to numBonesWithPosition do
 				(
@@ -2288,7 +2414,7 @@ utility RTWCasTools "RTW Cas Tools"
 						local oldPos = RTWCas_GetBoneUserParentProperty bonesPositionEnabled[i]
 						local originalPosX = oldPos[1]
 						local originalPosY = oldPos[3] -- Y in max is Z in RTW
-						local originalPosZ = (at time (k-1) bonesPositionEnabled[i].position)[2] -- Z in max is Y in RTW
+						local originalPosZ = (at time (currentFrame-1) bonesPositionEnabled[i].position)[2] -- Z in max is Y in RTW
 						if(k == 1) then
 						(
 							originalPosZ = oldPos[2]
@@ -2317,14 +2443,14 @@ utility RTWCasTools "RTW Cas Tools"
 							tmpPos = point3 -calcPosX (originalPosY + newPosY) -calcPosZ
 						)
 						--print tmpPos
-						at time (k) bonesPositionEnabled[i].position = RTWCas_RTWToMaxVector (tmpPos) isCollada
+						at time (currentFrame) bonesPositionEnabled[i].position = RTWCas_RTWToMaxVector (tmpPos) isCollada
 					)
 					
 					-- All other bones seems to be absolute offset from the parent
 					if(i != 1) then
 					(
 						local tmpPos = point3 (newPosX) (newPosY) (newPosZ)
-						at time (k) bonesPositionEnabled[i].position = RTWCas_RTWToMaxVector (tmpPos) isCollada
+						at time (currentFrame) bonesPositionEnabled[i].position = RTWCas_RTWToMaxVector (tmpPos) isCollada
 					)
 					posCounter = posCounter + 1
 					boneIndex = boneIndex + 1
