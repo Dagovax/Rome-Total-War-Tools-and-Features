@@ -25,12 +25,14 @@
 -- v1.6 -- Fixed some errors when writing animation cas files: double distance values were incorrect, as well as total distance traveled. Also fixed wrong positioning of root bone in export (glitchy anim on strat map)
 -- v1.7 -- Added ForcePosition and SkipPosition support, now as UI buttons, as well as reset. Also added textbox for manual bone input. Updated Grasp/Release to work with the updated user property data
 -- v.18 -- Added exportCas and improved importCas options. CURRENTLY ONLY SUPPORTS STATIC MESHES. (So overlays underlay/ buildings etc). Do not use Scene Root EVER!
+-- v.19 -- Improved importCas and exportCas, now rotation is same as IWTE. You are not allowed to export scenes with bones/scene root. Also import checks if its animation file or not and then cancels import.
 ----------------------------------------------------------
 
+global RTWCas_Version = 1.19
 global useLog = true
 global memoryBones = #()
 global graspWarning = false
-global devMode = false -- only for dagovax, can help debugging
+global devMode = true -- only for dagovax, can help debugging
 
 -- Parse string to value
 function RTWCas_ParseValue str =
@@ -294,275 +296,486 @@ function RTWCas_GetExceptionString val =
 )
 
 -- Write single mesh (geometry) chunk to output cas file (and logger)
+-- function RTWCas_WriteSingleMeshChunk obj chunkType casFile sceneTextures writeLog logFile =
+-- (
+-- 	try
+-- 	(
+-- 		if( obj == undefined) then
+-- 		(
+-- 			throw("obj is undefined!")
+-- 		)
+-- 		if(casFile == undefined) then
+-- 		(
+-- 			throw("Export casFile is not open!")
+-- 		)
+-- 		if(writeLog and logFile == undefined) then
+-- 		(
+-- 			throw("Logfile cannot be used because it is not open!")
+-- 		)
+-- 		if(chunkType < 1 or chunkType > 2) then
+-- 		(
+-- 			throw("Only chunk type 1 or 2 is allowed, but got: "+ chunkType as string + "!")
+-- 		)
+-- 		local objName = RTWCas_ReplaceDoubleUnderscoreWithSpace obj.name
+-- 		local objNameLength = objName.count+1
+-- 		WriteLong casFile objNameLength
+-- 		WriteString casFile objName
+-- 		if(writeLog == true) then
+-- 		(
+-- 			format "%\t%\t\t\t\t\t\t\t# number of bytes and mesh name  \t\t\t%\n" objNameLength objName (RTWCas_GetPointerPosition casFile) to:logFile
+-- 		)
+-- 		
+-- 		--possible extra byte count and name
+-- 		local possibleExtraByteCount = 1
+-- 		WriteLong casFile possibleExtraByteCount
+-- 		WriteByte casFile 0
+-- 		if(writeLog == true) then
+-- 		(
+-- 			format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# possible extra byte count and name  \t\t%\n" possibleExtraByteCount (RTWCas_GetPointerPosition casFile) to:logFile
+-- 		)
+-- 		
+-- 		-- number of bytes and extra mesh name
+-- 		if(chunkType == 1) then
+-- 		(
+-- 			WriteLong casFile 1
+-- 			WriteByte casFile 0
+-- 			if(writeLog == true) then
+-- 			(
+-- 				format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# number of bytes and extra mesh name  \t\t%\n" 1 (RTWCas_GetPointerPosition casFile) to:logFile
+-- 			)
+-- 			
+-- 			-- bone index for prim, sec weapons and shield for RTW (no weights)
+-- 			local boneIndexAttach = 0
+-- 			WriteLong casFile boneIndexAttach
+-- 			if(writeLog == true) then
+-- 			(
+-- 				format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# bone index for prim, sec weapons and shield for RTW (no weights) \t\t%\n" boneIndexAttach (RTWCas_GetPointerPosition casFile) to:logFile
+-- 			)
+-- 		)
+-- 		
+-- 		-- quaternian and position
+-- 		local quaternian = obj.rotation
+-- 		
+-- 		-- Then continue with rounding and processing
+-- 		local rotX = RTWCas_RoundFloat quaternian.x 10
+-- 		local rotY = RTWCas_RoundFloat quaternian.y 10
+-- 		local rotZ = RTWCas_RoundFloat quaternian.z 10
+-- 		local rotW = RTWCas_RoundFloat quaternian.w 10
+-- 		-- Write floats to the cas file
+-- 		WriteFloat casFile rotX
+-- 		WriteFloat casFile rotY
+-- 		WriteFloat casFile rotZ
+-- 		WriteFloat casFile rotW
+-- 		
+-- 		local objPosition = RTWCas_MaxToRTWVector obj.pos true
+-- 		RTWCas_WriteVector casFile objPosition
+-- 		if(writeLog == true) then
+-- 		(
+-- 			format "%\t%\t%\t%\t%\t%\t%\t# quaternian and position%\n" (RTWCas_FormatFloatValue rotX 10) (RTWCas_FormatFloatValue rotY 10) (RTWCas_FormatFloatValue rotZ 10) (RTWCas_FormatFloatValue rotW 10) (RTWCas_FormatFloatValue objPosition.x 10) (RTWCas_FormatFloatValue objPosition.y 10) (RTWCas_FormatFloatValue objPosition.z 10) (RTWCas_GetPointerPosition casFile) to:logFile
+-- 		)
+-- 		
+-- 		-- number of vertices (short int)
+-- 		local tmpMesh = snapshot obj
+-- 		local numVerts = getNumVerts tmpMesh
+-- 		local numFaces = getNumFaces tmpMesh
+-- 		WriteShort casFile numVerts
+-- 		if(writeLog == true) then
+-- 		(
+-- 			format "%\t\t\t\t\t\t\t\t\t\t\t\t# number of vertices (short int)%\n" numVerts (RTWCas_GetPointerPosition casFile) to:logFile
+-- 		)
+-- 		WriteShort casFile numFaces
+-- 		if(writeLog == true) then
+-- 		(
+-- 			format "%\t\t\t\t\t\t\t\t\t\t\t\t# number of triangles (short int)%\n" numFaces (RTWCas_GetPointerPosition casFile) to:logFile
+-- 		)
+-- 		
+-- 		local isTextured = true
+-- 		WriteByte casFile isTextured #unsigned
+-- 		if(writeLog == true) then
+-- 		(
+-- 			format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# textured? (1) or not (0) as byte\t\t\t%\n" (isTextured as Integer) (RTWCas_GetPointerPosition casFile) to:logFile
+-- 		)
+-- 		
+-- 		local isColored = true
+-- 		WriteByte casFile isColored #unsigned
+-- 		if(writeLog == true) then
+-- 		(
+-- 			format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# colors? (1) or not (0) as byte\t\t\t%\n" (isColored as Integer) (RTWCas_GetPointerPosition casFile) to:logFile
+-- 		)		
+-- 		
+-- 		-- vertex position
+-- 		for i=1 to numVerts do
+-- 		(
+-- 			local vertPos = (in coordsys world (getVert tmpMesh i))
+-- 			local vectorPos = RTWCas_MaxToRTWVector vertPos true
+-- 			RTWCas_WriteVector casFile vectorPos
+-- 			if(writeLog == true) then
+-- 			(
+-- 				format "%\t%\t%\t\t# cas mesh vertex position xyz values\t\t%\n" (RTWCas_FormatFloatValue vectorPos.x 10) (RTWCas_FormatFloatValue vectorPos.y 10) (RTWCas_FormatFloatValue vectorPos.z 10) (i-1) to:logFile
+-- 			)
+-- 		)
+-- 		if(writeLog == true) then
+-- 		(
+-- 			format " # -------------  end position data   -------------  %\n" (RTWCas_GetPointerPosition casFile) to:logFile
+-- 		)
+-- 		
+-- 		-- vertex normals
+-- 		for i=1 to numVerts do
+-- 		(
+-- 			local vertNormal = (getNormal tmpMesh i)
+-- 			local vectorNormal = RTWCas_MaxToRTWVector vertNormal true
+-- 			RTWCas_WriteVector casFile vectorNormal
+-- 			if(writeLog == true) then
+-- 			(
+-- 				format "%\t%\t%\t\t# cas mesh vertex normal xyz values\t\t\t%\n" (RTWCas_FormatFloatValue vectorNormal.x 10) (RTWCas_FormatFloatValue vectorNormal.y 10) (RTWCas_FormatFloatValue vectorNormal.z 10) (i-1) to:logFile
+-- 			)
+-- 		)
+-- 		if(writeLog == true) then
+-- 		(
+-- 			format " # -------------  end normal data  -------------  %\n" (RTWCas_GetPointerPosition casFile) to:logFile
+-- 		)
+-- 		
+-- 		-- face triangle indeces
+-- 		for i=1 to numFaces do
+-- 		(
+-- 			local tFace = getFace tmpMesh i
+-- 			local tFaceX = tFace.x-1
+-- 			local tFaceY = tFace.y-1
+-- 			local tFaceZ = tFace.z-1
+-- 			WriteShort casFile tFaceZ
+-- 			WriteShort casFile tFaceY
+-- 			WriteShort casFile tFaceX
+-- 			if(writeLog == true) then
+-- 			(
+-- 				format "\t%\t\t%\t\t%\t\t\t\t\t\t\t\t# cas mesh vertex triangle indexes\t\t\t%\n" (tFaceZ as Integer) (tFaceY as Integer) (tFaceX as Integer) (i-1) to:logFile
+-- 			)
+-- 		)
+-- 		if(writeLog == true) then
+-- 		(
+-- 			format " # -------------  end triangles data  -------------  %\n" (RTWCas_GetPointerPosition casFile) to:logFile
+-- 		)
+-- 		
+-- 		-- texture reference number (int)
+-- 		local textureId = 0
+-- 		for i=1 to sceneTextures.count do
+-- 		(
+-- 			if(obj != undefined and obj.material != undefined and obj.material.diffuseMap != undefined and obj.material.diffuseMap.filename != undefined) then
+-- 			(
+-- 				if(obj.material.diffuseMap.filename == sceneTextures[i]) then
+-- 				(
+-- 					textureId = i-1
+-- 				)
+-- 			)
+-- 		)
+-- 		WriteLong casFile textureId
+-- 		if(writeLog == true) then
+-- 		(
+-- 			format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# texture reference number (int)%\n" textureId (RTWCas_GetPointerPosition casFile) to:logFile
+-- 		)
+-- 		
+-- 		-- make accumulator arrays
+-- 		local uvSum   = for i=1 to numVerts collect [0,0,0]
+-- 		local uvCount = for i=1 to numVerts collect 0
+
+-- 		for f = 1 to numFaces do
+-- 		(
+-- 			local face  = getFace tmpMesh f
+-- 			local tface = try(getTVFace tmpMesh f) catch(undefined)
+
+-- 			if tface != undefined do
+-- 			(
+-- 				for c = 1 to 3 do
+-- 				(
+-- 					local v  = face[c]   -- geometry vertex index
+-- 					local tv = tface[c]  -- texture vertex index
+
+-- 					if tv > 0 and tv <= tmpMesh.numTVerts then
+-- 					(
+-- 						local uv = getTVert tmpMesh tv
+-- 						uvSum[v]   += uv
+-- 						uvCount[v] += 1
+-- 					)
+-- 				)
+-- 			)
+-- 		)
+
+-- 		-- now write one UV per vertex
+-- 		for v = 1 to numVerts do
+-- 		(
+-- 			local uv = if uvCount[v] > 0 then (uvSum[v] / uvCount[v]) else [0,0,0]
+
+-- 			WriteFloat casFile uv.x
+-- 			WriteFloat casFile (1.0 - uv.y)
+
+-- 			if writeLog == true do
+-- 			(
+-- 				format "\t%\t\t%\t\t\t\t# cas texture vertex uv values\t%\n" (RTWCas_FormatFloatValue uv.x 10) (RTWCas_FormatFloatValue(1.0 - uv.y) 10) (v-1) to:logFile
+-- 			)
+-- 		)
+-- 		if(writeLog == true) then
+-- 		(
+-- 			format " # -------------  end UV data  -------------  %\n" (RTWCas_GetPointerPosition casFile) to:logFile
+-- 		)
+-- 		
+-- 		-- vertex color + vertex alpha
+-- 		for i=1 to numVerts do
+-- 		(
+-- 			local vertexCl = color 255 255 255
+-- 			try
+-- 			(
+-- 				vertexCl = getVertColor tmpMesh i
+-- 			)
+-- 			catch()
+-- 			local vertexAlpha = 255
+-- 			try
+-- 			(
+-- 				ConvertTo tmpMesh Editable_Poly
+-- 				vertexAlpha = (polyop.getMapVert tmpMesh -2 i)[1] * 255
+-- 			)
+-- 			catch()
+-- 			ConvertTo tmpMesh Editable_Mesh
+-- 			WriteByte casFile (vertexCl.r) #unsigned
+-- 			WriteByte casFile (vertexCl.g) #unsigned
+-- 			WriteByte casFile (vertexCl.b) #unsigned
+-- 			WriteByte casFile (vertexAlpha) #unsigned
+-- 			if writeLog == true do
+-- 			(
+-- 				format "\t%\t\t%\t\t%\t\t%\t\t\t\t\t\t# cas mesh vertex quad byte values\t%\n" (vertexCl.r as Integer) (vertexCl.g as Integer) (vertexCl.b as Integer) (vertexAlpha as Integer) (i-1) to:logFile
+-- 			)
+-- 		)
+-- 		if(writeLog == true) then
+-- 		(
+-- 			format " # -------------  end quad data  -------------  %\n" (RTWCas_GetPointerPosition casFile) to:logFile
+-- 		)
+-- 		
+-- 		WriteLong casFile 0
+-- 		if(writeLog == true) then
+-- 		(
+-- 			format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# filler int 0\t\t\t\t\t\t\t\t\t\t%\n" 0 (RTWCas_GetPointerPosition casFile) to:logFile
+-- 		)
+-- 		
+-- 		if(writeLog == true) then
+-- 		(
+-- 			format " # -------------------------  End of mesh %   ----------------------------  \n" objName to:logFile
+-- 		)
+-- 		delete tmpMesh
+-- 	) catch
+-- 	(
+-- 		throw()
+-- 		return false
+-- 	)
+-- 	return true
+-- )
+
+-- Write single mesh (geometry) chunk to output cas file (and logger)
 function RTWCas_WriteSingleMeshChunk obj chunkType casFile sceneTextures writeLog logFile =
 (
 	try
 	(
-		if( obj == undefined) then
-		(
-			throw("obj is undefined!")
-		)
-		if(casFile == undefined) then
-		(
-			throw("Export casFile is not open!")
-		)
-		if(writeLog and logFile == undefined) then
-		(
-			throw("Logfile cannot be used because it is not open!")
-		)
-		if(chunkType < 1 or chunkType > 2) then
-		(
-			throw("Only chunk type 1 or 2 is allowed, but got: "+ chunkType as string + "!")
-		)
-		local objName = RTWCas_ReplaceDoubleUnderscoreWithSpace obj.name
+		if obj == undefined do throw("obj is undefined!")
+		if casFile == undefined do throw("Export casFile is not open!")
+		if writeLog and logFile == undefined do throw("Logfile cannot be used because it is not open!")
+		if chunkType < 1 or chunkType > 2 do throw("Only chunk type 1 or 2 is allowed, but got: " + chunkType as string + "!")
+
+		local objName       = RTWCas_ReplaceDoubleUnderscoreWithSpace obj.name
 		local objNameLength = objName.count+1
 		WriteLong casFile objNameLength
 		WriteString casFile objName
-		if(writeLog == true) then
-		(
-			format "%\t%\t\t\t\t\t\t\t# number of bytes and mesh name  \t\t\t%\n" objNameLength objName (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		
-		--possible extra byte count and name
+		if writeLog do format "%\t%\t\t\t\t\t\t\t# number of bytes and mesh name\t\t\t%\n" objNameLength objName (RTWCas_GetPointerPosition casFile) to:logFile
+
+		-- possible extra byte count and name
 		local possibleExtraByteCount = 1
 		WriteLong casFile possibleExtraByteCount
 		WriteByte casFile 0
-		if(writeLog == true) then
-		(
-			format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# possible extra byte count and name  \t\t%\n" possibleExtraByteCount (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		
-		-- number of bytes and extra mesh name
-		if(chunkType == 1) then
+		if writeLog do format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# possible extra byte count and name\t\t%\n" possibleExtraByteCount (RTWCas_GetPointerPosition casFile) to:logFile
+
+		-- extra mesh name (type 1 only)
+		if chunkType == 1 do
 		(
 			WriteLong casFile 1
 			WriteByte casFile 0
-			if(writeLog == true) then
-			(
-				format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# number of bytes and extra mesh name  \t\t%\n" 1 (RTWCas_GetPointerPosition casFile) to:logFile
-			)
-			
-			-- bone index for prim, sec weapons and shield for RTW (no weights)
+			if writeLog do format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# number of bytes and extra mesh name\t\t%\n" 1 (RTWCas_GetPointerPosition casFile) to:logFile
+
 			local boneIndexAttach = 0
 			WriteLong casFile boneIndexAttach
-			if(writeLog == true) then
-			(
-				format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# bone index for prim, sec weapons and shield for RTW (no weights) \t\t%\n" boneIndexAttach (RTWCas_GetPointerPosition casFile) to:logFile
-			)
+			if writeLog do format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# bone index for prim/sec weapons and shield\t\t%\n" boneIndexAttach (RTWCas_GetPointerPosition casFile) to:logFile
 		)
-		
-		-- quaternian and position
-		local quaternian = obj.rotation
-		
-		-- Then continue with rounding and processing
-		local rotX = RTWCas_RoundFloat quaternian.x 10
-		local rotY = RTWCas_RoundFloat quaternian.y 10
-		local rotZ = RTWCas_RoundFloat quaternian.z 10
-		local rotW = RTWCas_RoundFloat quaternian.w 10
-		-- Write floats to the cas file
+
+		-- quaternion and position
+		local q = obj.rotation
+		local rotX = RTWCas_RoundFloat q.x 10
+		local rotY = RTWCas_RoundFloat q.y 10
+		local rotZ = RTWCas_RoundFloat q.z 10
+		local rotW = RTWCas_RoundFloat q.w 10
 		WriteFloat casFile rotX
 		WriteFloat casFile rotY
 		WriteFloat casFile rotZ
 		WriteFloat casFile rotW
-		
-		local objPosition = RTWCas_MaxToRTWVector obj.pos true
-		RTWCas_WriteVector casFile objPosition
-		if(writeLog == true) then
-		(
-			format "%\t%\t%\t%\t%\t%\t%\t# quaternian and position%\n" (RTWCas_FormatFloatValue rotX 10) (RTWCas_FormatFloatValue rotY 10) (RTWCas_FormatFloatValue rotZ 10) (RTWCas_FormatFloatValue rotW 10) (RTWCas_FormatFloatValue objPosition.x 10) (RTWCas_FormatFloatValue objPosition.y 10) (RTWCas_FormatFloatValue objPosition.z 10) (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		
-		-- number of vertices (short int)
-		local tmpMesh = snapshot obj
-		local numVerts = getNumVerts tmpMesh
-		local numFaces = getNumFaces tmpMesh
+
+		local objPos = RTWCas_MaxToRTWVector obj.pos true
+		RTWCas_WriteVector casFile objPos
+		if writeLog do
+			format "%\t%\t%\t%\t%\t%\t%\t# quaternion and position%\n" (RTWCas_FormatFloatValue rotX 10) (RTWCas_FormatFloatValue rotY 10) (RTWCas_FormatFloatValue rotZ 10) (RTWCas_FormatFloatValue rotW 10)(RTWCas_FormatFloatValue objPos.x 10) (RTWCas_FormatFloatValue objPos.y 10)(RTWCas_FormatFloatValue objPos.z 10) (RTWCas_GetPointerPosition casFile) to:logFile
+
+		-- snapshot mesh
+		local tmpMesh   = snapshot obj
+		local numVerts  = getNumVerts tmpMesh
+		local numFaces  = getNumFaces tmpMesh
+
 		WriteShort casFile numVerts
-		if(writeLog == true) then
-		(
-			format "%\t\t\t\t\t\t\t\t\t\t\t\t# number of vertices (short int)%\n" numVerts (RTWCas_GetPointerPosition casFile) to:logFile
-		)
+		if writeLog do format "%\t\t\t\t\t\t\t\t\t\t\t\t# number of vertices (short int)%\n" numVerts (RTWCas_GetPointerPosition casFile) to:logFile
 		WriteShort casFile numFaces
-		if(writeLog == true) then
-		(
-			format "%\t\t\t\t\t\t\t\t\t\t\t\t# number of triangles (short int)%\n" numFaces (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		
+		if writeLog do format "%\t\t\t\t\t\t\t\t\t\t\t\t# number of triangles (short int)%\n" numFaces (RTWCas_GetPointerPosition casFile) to:logFile
+
 		local isTextured = true
 		WriteByte casFile isTextured #unsigned
-		if(writeLog == true) then
-		(
-			format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# textured? (1) or not (0) as byte\t\t\t%\n" (isTextured as Integer) (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		
+		if writeLog do format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# textured? (1) or not (0) as byte\t\t\t%\n" (isTextured as integer) (RTWCas_GetPointerPosition casFile) to:logFile
+
 		local isColored = true
 		WriteByte casFile isColored #unsigned
-		if(writeLog == true) then
-		(
-			format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# colors? (1) or not (0) as byte\t\t\t%\n" (isColored as Integer) (RTWCas_GetPointerPosition casFile) to:logFile
-		)		
-		
-		-- vertex position
-		for i=1 to numVerts do
-		(
-			local vertPos = (in coordsys world (getVert tmpMesh i))
-			local vectorPos = RTWCas_MaxToRTWVector vertPos false
-			RTWCas_WriteVector casFile vectorPos
-			if(writeLog == true) then
-			(
-				format "%\t%\t%\t\t# cas mesh vertex position xyz values\t\t%\n" (RTWCas_FormatFloatValue vectorPos.x 10) (RTWCas_FormatFloatValue vectorPos.y 10) (RTWCas_FormatFloatValue vectorPos.z 10) (i-1) to:logFile
-			)
-		)
-		if(writeLog == true) then
-		(
-			format " # -------------  end position data   -------------  %\n" (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		
-		-- vertex normals
-		for i=1 to numVerts do
-		(
-			local vertNormal = (getNormal tmpMesh i)
-			local vectorNormal = RTWCas_MaxToRTWVector vertNormal false
-			RTWCas_WriteVector casFile vectorNormal
-			if(writeLog == true) then
-			(
-				format "%\t%\t%\t\t# cas mesh vertex normal xyz values\t\t\t%\n" (RTWCas_FormatFloatValue vectorNormal.x 10) (RTWCas_FormatFloatValue vectorNormal.y 10) (RTWCas_FormatFloatValue vectorNormal.z 10) (i-1) to:logFile
-			)
-		)
-		if(writeLog == true) then
-		(
-			format " # -------------  end normal data  -------------  %\n" (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		
-		-- face triangle indeces
-		for i=1 to numFaces do
-		(
-			local tFace = getFace tmpMesh i
-			local tFaceX = tFace.x-1
-			local tFaceY = tFace.y-1
-			local tFaceZ = tFace.z-1
-			WriteShort casFile tFaceZ
-			WriteShort casFile tFaceY
-			WriteShort casFile tFaceX
-			if(writeLog == true) then
-			(
-				format "\t%\t\t%\t\t%\t\t\t\t\t\t\t\t# cas mesh vertex triangle indexes\t\t\t%\n" (tFaceZ as Integer) (tFaceY as Integer) (tFaceX as Integer) (i-1) to:logFile
-			)
-		)
-		if(writeLog == true) then
-		(
-			format " # -------------  end triangles data  -------------  %\n" (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		
-		-- texture reference number (int)
-		local textureId = 0
-		for i=1 to sceneTextures.count do
-		(
-			if(obj != undefined and obj.material != undefined and obj.material.diffuseMap != undefined and obj.material.diffuseMap.filename != undefined) then
-			(
-				if(obj.material.diffuseMap.filename == sceneTextures[i]) then
-				(
-					textureId = i-1
-				)
-			)
-		)
-		WriteLong casFile textureId
-		if(writeLog == true) then
-		(
-			format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# texture reference number (int)%\n" textureId (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		
-		-- make accumulator arrays
-		local uvSum   = for i=1 to numVerts collect [0,0,0]
-		local uvCount = for i=1 to numVerts collect 0
+		if writeLog do format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# colors? (1) or not (0) as byte\t\t\t%\n" (isColored as integer) (RTWCas_GetPointerPosition casFile) to:logFile
 
-		for f = 1 to numFaces do
+		-- ======================================================
+		-- === Data collection phase ============================
+		-- ======================================================
+
+		local positions  = #()
+		local normals    = #()
+		local uvs        = for i=1 to numVerts collect [0,0]
+		local uvCounts   = for i=1 to numVerts collect 0
+		local colors     = #()
+		local alphas     = #()
+
+		-- collect positions & normals
+		for v=1 to numVerts do
+		(
+			local pos = in coordsys world (getVert tmpMesh v)
+			append positions (RTWCas_MaxToRTWVector pos true)
+
+			local n = getNormal tmpMesh v
+			append normals (RTWCas_MaxToRTWVector n true)
+		)
+
+		-- accumulate UVs from faces
+		for f=1 to numFaces do
 		(
 			local face  = getFace tmpMesh f
 			local tface = try(getTVFace tmpMesh f) catch(undefined)
-
 			if tface != undefined do
 			(
-				for c = 1 to 3 do
+				for c=1 to 3 do
 				(
-					local v  = face[c]   -- geometry vertex index
-					local tv = tface[c]  -- texture vertex index
-
-					if tv > 0 and tv <= tmpMesh.numTVerts then
+					local v  = face[c]
+					local tv = tface[c]
+					if tv > 0 and tv <= tmpMesh.numTVerts do
 					(
 						local uv = getTVert tmpMesh tv
-						uvSum[v]   += uv
-						uvCount[v] += 1
+						uvs[v].x += uv.x
+						uvs[v].y += uv.y
+						uvCounts[v] += 1
 					)
 				)
 			)
 		)
 
-		-- now write one UV per vertex
-		for v = 1 to numVerts do
-		(
-			local uv = if uvCount[v] > 0 then (uvSum[v] / uvCount[v]) else [0,0,0]
+		-- average UVs
+		for v=1 to numVerts do (
+			if uvCounts[v] > 0 then uvs[v] /= uvCounts[v]
+		)
 
+		-- collect colors + alphas
+		for v=1 to numVerts do
+		(
+			local cl = color 255 255 255
+			try(cl = getVertColor tmpMesh v) catch()
+			local alpha = 255
+			try(
+				ConvertTo tmpMesh Editable_Poly
+				alpha = (polyop.getMapVert tmpMesh -2 v)[1] * 255
+			)catch()
+			ConvertTo tmpMesh Editable_Mesh
+
+			append colors cl
+			append alphas alpha
+		)
+
+		-- ======================================================
+		-- === Writing phase ====================================
+		-- ======================================================
+
+		-- positions
+		for v=1 to numVerts do (
+			local vec = positions[v]
+			RTWCas_WriteVector casFile vec
+			if writeLog do format "%\t%\t%\t\t# cas mesh vertex position xyz values\t\t%\n" (RTWCas_FormatFloatValue vec.x 10) (RTWCas_FormatFloatValue vec.y 10) (RTWCas_FormatFloatValue vec.z 10) (v-1) to:logFile
+		)
+		if writeLog do format " # -------------  end position data   -------------  %\n" (RTWCas_GetPointerPosition casFile) to:logFile
+
+		-- normals
+		for v=1 to numVerts do (
+			local n = normals[v]
+			RTWCas_WriteVector casFile n
+			if writeLog do format "%\t%\t%\t\t# cas mesh vertex normal xyz values\t\t\t%\n" (RTWCas_FormatFloatValue n.x 10) (RTWCas_FormatFloatValue n.y 10) (RTWCas_FormatFloatValue n.z 10) (v-1) to:logFile
+		)
+		if writeLog do format " # -------------  end normal data  -------------  %\n" (RTWCas_GetPointerPosition casFile) to:logFile
+
+		-- faces
+		for f=1 to numFaces do (
+			local tFace = getFace tmpMesh f
+			WriteShort casFile (tFace.z-1)
+			WriteShort casFile (tFace.y-1)
+			WriteShort casFile (tFace.x-1)
+			if writeLog do format "\t%\t\t%\t\t%\t\t\t\t\t\t\t\t# cas mesh vertex triangle indexes\t\t\t%\n" (tFace.z-1) (tFace.y-1) (tFace.x-1) (f-1) to:logFile
+		)
+		if writeLog do format " # -------------  end triangles data  -------------  %\n" (RTWCas_GetPointerPosition casFile) to:logFile
+
+		-- texture reference
+		local textureId = 0
+		for i=1 to sceneTextures.count do
+		(
+			if obj != undefined and obj.material != undefined and obj.material.diffuseMap != undefined and obj.material.diffuseMap.filename != undefined do
+			(
+				if obj.material.diffuseMap.filename == sceneTextures[i] do textureId = i-1
+			)
+		)
+		WriteLong casFile textureId
+		if writeLog do format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# texture reference number (int)%\n" textureId (RTWCas_GetPointerPosition casFile) to:logFile
+
+		-- UVs
+		for v=1 to numVerts do (
+			local uv = uvs[v]
 			WriteFloat casFile uv.x
 			WriteFloat casFile (1.0 - uv.y)
+			if writeLog do format "\t%\t\t%\t\t\t\t# cas texture vertex uv values\t%\n" (RTWCas_FormatFloatValue uv.x 10) (RTWCas_FormatFloatValue (1.0 - uv.y) 10) (v-1) to:logFile
+		)
+		if writeLog do format " # -------------  end UV data  -------------  %\n" (RTWCas_GetPointerPosition casFile) to:logFile
 
-			if writeLog == true do
-			(
-				format "\t%\t\t%\t\t\t\t# cas texture vertex uv values\t%\n" (RTWCas_FormatFloatValue uv.x 10) (RTWCas_FormatFloatValue(1.0 - uv.y) 10) (v-1) to:logFile
-			)
+		-- colors + alphas
+		for v=1 to numVerts do (
+			local cl = colors[v]
+			local a  = alphas[v]
+			WriteByte casFile cl.r #unsigned
+			WriteByte casFile cl.g #unsigned
+			WriteByte casFile cl.b #unsigned
+			WriteByte casFile a    #unsigned
+			if writeLog do format "\t%\t\t%\t\t%\t\t%\t\t\t\t\t\t# cas mesh vertex quad byte values\t%\n" (cl.r as integer) (cl.g as integer) (cl.b as integer) (a as integer) (v-1) to:logFile
 		)
-		if(writeLog == true) then
-		(
-			format " # -------------  end UV data  -------------  %\n" (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		
-		-- vertex color + vertex alpha
-		for i=1 to numVerts do
-		(
-			local vertexCl = color 255 255 255
-			try
-			(
-				vertexCl = getVertColor tmpMesh i
-			)
-			catch()
-			local vertexAlpha = 255
-			try
-			(
-				ConvertTo tmpMesh Editable_Poly
-				vertexAlpha = (polyop.getMapVert tmpMesh -2 i)[1] * 255
-			)
-			catch()
-			ConvertTo tmpMesh Editable_Mesh
-			WriteByte casFile (vertexCl.r) #unsigned
-			WriteByte casFile (vertexCl.g) #unsigned
-			WriteByte casFile (vertexCl.b) #unsigned
-			WriteByte casFile (vertexAlpha) #unsigned
-			if writeLog == true do
-			(
-				format "\t%\t\t%\t\t%\t\t%\t\t\t\t\t\t# cas mesh vertex quad byte values\t%\n" (vertexCl.r as Integer) (vertexCl.g as Integer) (vertexCl.b as Integer) (vertexAlpha as Integer) (i-1) to:logFile
-			)
-		)
-		if(writeLog == true) then
-		(
-			format " # -------------  end quad data  -------------  %\n" (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		
+		if writeLog do format " # -------------  end quad data  -------------  %\n" (RTWCas_GetPointerPosition casFile) to:logFile
+
+		-- filler
 		WriteLong casFile 0
-		if(writeLog == true) then
-		(
-			format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# filler int 0\t\t\t\t\t\t\t\t\t\t%\n" 0 (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		
-		if(writeLog == true) then
-		(
-			format " # -------------------------  End of mesh %   ----------------------------  \n" objName to:logFile
-		)
+		if writeLog do format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# filler int 0\t\t\t\t\t\t\t\t\t\t%\n" 0 (RTWCas_GetPointerPosition casFile) to:logFile
+
+		if writeLog do format " # -------------------------  End of mesh %   ----------------------------  \n" objName to:logFile
+
 		delete tmpMesh
-	) catch
+	)
+	catch
 	(
 		throw()
 		return false
 	)
-	return true
+	true
 )
 
 -- Writes input meshes to the output cas file (and logger)
@@ -667,6 +880,32 @@ function RTWCas_WriteMeshChunk meshList sceneTextures chunkType casFile writeLog
 	
 	return true
 )
+
+-- Convert float array to color
+function RTWCas_FloatToColor f3 =
+(
+	if(f3 == undefined or f3.count != 3) then
+	(
+		return color 255 255 255
+	)
+	local r = (f3[1]*255)
+	local g = (f3[2]*255)
+	local b = (f3[3]*255)
+	print("R: " + (r as string) + " G: " + (g as string) + " B: " + (b as string))
+	return color r g b
+)
+
+-- Convert Color to float array [0..1]
+function RTWCas_ColorToFloat c =
+(
+    if (c == undefined) then
+	(
+        return #(1.0, 1.0, 1.0)
+	)
+
+    return #(c.r/255.0, c.g/255.0, c.b/255.0)
+)
+
 
 function RTWCas_GetSkinnedObjectPosition obj frame =
 (
@@ -1986,7 +2225,7 @@ struct RTWCas_RTWMESH
 			local posX = ReadFloat casFile
 			local posZ = ReadFloat casFile
 			local posY = ReadFloat casFile
-			local pos = RTWCas_RTWToMaxVector( point3 (posX) (posZ) (posY) ) false
+			local pos = RTWCas_RTWToMaxVector( point3 (posX) (posZ) (posY) ) true
 			append verts pos
 			if(writeLog == true) then
 			(
@@ -2279,49 +2518,19 @@ struct RTWCas_MESHGROUPCHUNK
 		(
 			writeLog = true
 		)
-		chunkSize = ReadLong casFile
-		chunkTypeId = ReadLong casFile
-		if(writeLog == true) then
-		(
-			format "%  %\t\t\t\t\t\t\t\t\t\t\t\t# chunksize, chunktypeid \t\t\t\t\t%\n" chunkSize chunkTypeId (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		numMeshGroups = ReadLong casFile
-		if(writeLog == true) then
-		(
-			format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# number of mesh groups \t\t\t\t\t%\n" numMeshGroups (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		numMeshGroupsOrOtherCount = ReadLong casFile
-		if(writeLog == true) then
-		(
-			format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# number of mesh groups (3.2) or other count(<3.2) eg 3.17 \t\t\t\t\t%\n" numMeshGroupsOrOtherCount (RTWCas_GetPointerPosition casFile) to:logFile
-			format " # -------------------------  End of chunk   ---------------------------- %\n" (RTWCas_GetPointerPosition casFile) to:logFile
-		)
 		
-		-- second?
-		chunkSize = ReadLong casFile
-		chunkTypeId = ReadLong casFile
-		if(writeLog == true) then
+		while true do
 		(
-			format "%  %\t\t\t\t\t\t\t\t\t\t\t\t# chunksize, chunktypeid \t\t\t\t\t%\n" chunkSize chunkTypeId (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		numMeshGroups = ReadLong casFile
-		if(writeLog == true) then
-		(
-			format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# number of mesh groups \t\t\t\t\t%\n" numMeshGroups (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		numMeshGroupsOrOtherCount = ReadLong casFile
-		if(writeLog == true) then
-		(
-			format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# number of mesh groups (3.2) or other count(<3.2) eg 3.17 \t\t\t\t\t%\n" numMeshGroupsOrOtherCount (RTWCas_GetPointerPosition casFile) to:logFile
-			format " # -------------------------  End of chunk   ---------------------------- %\n" (RTWCas_GetPointerPosition casFile) to:logFile
-		)
-		
-		-- Read third mesh group chunk if version is lower than 3.20
-		if (GLOBAL_CAS_HEADER.casFileVersion < 3.20) then
-		(
-			-- third??
-			chunkSize = ReadLong casFile
-			chunkTypeId = ReadLong casFile
+			local chunkSize   = ReadLong casFile
+			local chunkTypeId = ReadLong casFile
+
+			-- if we hit texture start, rewind & exit
+			if (chunkTypeId == 5) then
+			(
+				fseek casFile (ftell casFile - 8) #seek_set  -- rewind to before this chunk
+				return true
+			)
+
 			if(writeLog == true) then
 			(
 				format "%  %\t\t\t\t\t\t\t\t\t\t\t\t# chunksize, chunktypeid \t\t\t\t\t%\n" chunkSize chunkTypeId (RTWCas_GetPointerPosition casFile) to:logFile
@@ -2335,8 +2544,10 @@ struct RTWCas_MESHGROUPCHUNK
 			if(writeLog == true) then
 			(
 				format "%\t\t\t\t\t\t\t\t\t\t\t\t\t# number of mesh groups (3.2) or other count(<3.2) eg 3.17 \t\t\t\t\t%\n" numMeshGroupsOrOtherCount (RTWCas_GetPointerPosition casFile) to:logFile
+				format " # -------------------------  End of chunk   ---------------------------- %\n" (RTWCas_GetPointerPosition casFile) to:logFile
 			)
 		)
+		return true
 	),
 	
 	-- Write mesh group chunks
@@ -2511,7 +2722,7 @@ struct RTWCas_TEXTURECHUNK
 	),
 	
 	-- Write single texture chunk
-	function Write casFile logFile fileName =
+	function Write casFile logFile fileName standardMaterialProperties:true =
 	(
 		local writeLog = false
 		if(logFile != undefined) then
@@ -2546,6 +2757,10 @@ struct RTWCas_TEXTURECHUNK
 		
 		-- opacity float(0.0-1.0)
 		local opacity = 1.0
+		if (standardMaterialProperties == false) then
+		(
+			
+		)	
 		WriteFloat casFile opacity
 		if(writeLog == true) then
 		(
@@ -2609,7 +2824,6 @@ struct RTWCas_TEXTURECHUNK
 		)
 		
 		-- 1 (backface culling) or 0 (no culling)
-		local backfaceCulling = true
 		WriteByte casFile backfaceCulling #unsigned
 		if(writeLog == true) then
 		(
@@ -2626,7 +2840,7 @@ struct RTWCas_TEXTUREHEADER
 	numTextures, -- long
 	textures, -- array
 	
-	function Read casFile logFile casPath =
+	function Read casFile logFile casPath standardMaterialProperties:false =
 	(
 		textures = #()
 		local writeLog = false
@@ -2666,6 +2880,11 @@ struct RTWCas_TEXTUREHEADER
 				local materialName = substituteString curTexture.textureName "\\textures\\" "" 
 				if(mat != undefined and mat.name == materialName) then
 				(
+					if(standardMaterialProperties == true) then
+					(
+						mat = standardMaterial diffuseMap:tm
+						mat.name = materialName
+					)
 					mat.diffuseMap=tm
 				) else
 				(
@@ -2684,6 +2903,23 @@ struct RTWCas_TEXTUREHEADER
 					mat.diffuseMap=tm
 				)
 				
+				if(standardMaterialProperties == false) then
+				(
+					mat.opacity = (100 * curTexture.opacity)
+					mat.ambient = RTWCas_FloatToColor curTexture.ambientArray
+					mat.diffuse = RTWCas_FloatToColor curTexture.diffuseArray
+					mat.adLock = false
+					mat.selfIllumColor = RTWCas_FloatToColor curTexture.emissiveArray
+					mat.selfIllumAmount = 100 -- fully use the color
+					
+					mat.specular = RTWCas_FloatToColor curTexture.specularArray
+					mat.specularLevel = 100  -- fixed intensity (you could scale from the array if needed)
+					if (curTexture.specularHighlight > 0) then
+					(
+						mat.glossiness = curTexture.specularHighlight -- CAS usually 0 or 25, Max expects 0–100
+					)
+				)
+				
 				try (showTextureMap mat tm on) catch ()
 				setMeditMaterial t mat
 			)
@@ -2695,7 +2931,7 @@ struct RTWCas_TEXTUREHEADER
 	),
 	
 	-- Write texture chunks
-	function Write casFile textures logFile =
+	function Write casFile textures logFile backfaceCulling:true standardMaterialProperties:true =
 	(
 		local writeLog = false
 		if(logFile != undefined) then
@@ -2735,8 +2971,8 @@ struct RTWCas_TEXTUREHEADER
 		-- write each individual texture chunk
 		for t=1 to numTextures do
 		(
-			local curTexture = RTWCas_TEXTURECHUNK textureIndex:(t-1)
-			curTexture.Write casFile logFile textures[t]
+			local curTexture = RTWCas_TEXTURECHUNK textureIndex:(t-1) backfaceCulling:backfaceCulling
+			curTexture.Write casFile logFile textures[t] standardMaterialProperties:standardMaterialProperties
 			if(writeLog == true) then
 			(
 				format " # -------------------------  End texture group\t\t%\t----------------------------  %\n" (t-1) (RTWCas_GetPointerPosition casFile) to:logFile
@@ -2770,7 +3006,7 @@ utility RTWCasTools "RTW Cas Tools"
 	group "Info:"
 	(
 		label titleLabel1 "RTW CAS Tools"
-		label titleLabel2 "v1.5" color:(color 0 20 80)
+		label titleLabel2 "v" forecolor:(color 0 20 80)
 		label empt " "
 		label titleLabel3 "Use this tool to import" color:(color 0 180 50)
 		label titleLabel4 "or export .CAS files." color:(color 0 180 50)
@@ -2785,6 +3021,13 @@ utility RTWCasTools "RTW Cas Tools"
 		groupBox clingLine1 width: 130 height:2
 		button saveBoneState "Grasp" width:100 tooltip:"Store current relative bone positioning into script's memory. You can then switch to another scene"
 		button releaseBoneState "Release" width:100 tooltip:"Release saved relative bone positioning and store them in the bones' properties; these properties are helpfull for correct animation export!"
+	)
+	
+	-- update title
+	on RTWCasTools open do
+	(
+		-- set version string dynamically
+        titleLabel2.text = "v" + (RTWCas_FormatFloatValue RTWCas_Version 2)
 	)
 	
 	-- Grasp the current scene and save the bone positions
@@ -2961,6 +3204,7 @@ utility RTWCasTools "RTW Cas Tools"
 	(
 		checkbox writeImportLogCheckbox "Create import logfile" width:130 height:15 checked:false tooltip:"Checking this will create a .importlog.txt file at the import location."
 		label meshImportSection " === MESHES ===" height:15 tooltip:"The first section applies for importing meshes!" align:#center
+		checkbox standardMaterialPropertiesCheckbox "Use Standard Material" width:130 height:15 checked:true tooltip:"Use standard (default) material for textures, and ignore any color, opacity, emissive etc settings defined in the mesh .cas file."
 		button importCAS "Import CAS" width:130 height:30 tooltip:"Import .CAS Mesh"
 		label animationImportSection " === ANIMATIONS ===" height:15 tooltip:"The section below only applies for animation import!" align:#center
 		radiobuttons importRotationController labels:#("Euler XYZ", "TCB Rotation") width: 140 height:30 tooltip:"Import animation rotation quaternian frames using this controller. Euler XYZ is the newest and most useful when using the 'Curve Editor'"
@@ -3074,20 +3318,17 @@ utility RTWCasTools "RTW Cas Tools"
 				format " # =========================  End of chunk   ============================  \t\t%\n" (RTWCas_GetPointerPosition casFile) to:logFile
 			)
 			
-			-- Some more chunks based on num of meshgroups above?? Read anyway
-			--for m=1 to numMeshGroups do
-			--(
-				local meshGroupChunks = RTWCas_MESHGROUPCHUNK()
-				meshGroupChunks.Read casFile logFile
-				if(writeLog == true) then
-				(
-					format " # =========================  End of chunk   ============================  \t\t%\n" (RTWCas_GetPointerPosition casFile) to:logFile
-				)
-			--)
+			local meshGroupChunks = RTWCas_MESHGROUPCHUNK()
+			meshGroupChunks.Read casFile logFile
+			if(writeLog == true) then
+			(
+				format " # =========================  End of chunk   ============================  \t\t%\n" (RTWCas_GetPointerPosition casFile) to:logFile
+			)
 			
 			-- Read the Textures
+			local standardMaterialProperties = standardMaterialPropertiesCheckbox.checked
 			textureSectionChunk = RTWCas_TEXTUREHEADER()
-			textureSectionChunk.Read casFile logFile importFileName
+			textureSectionChunk.Read casFile logFile importFileName standardMaterialProperties:standardMaterialProperties
 			if(writeLog == true) then
 			(
 				format " # =========================  End of chunk   ============================  \t\t%\n" (RTWCas_GetPointerPosition casFile) to:logFile
@@ -3643,9 +3884,11 @@ utility RTWCasTools "RTW Cas Tools"
 	
 	group "Export"
 	(		
-		checkbox writeLogCheckbox "Create export logfile" width:130 height:15 checked:true tooltip:"Checking this will create a .exportlog.txt file at the export location."
+		checkbox writeLogCheckbox "Create export logfile" width:130 height:15 checked:false tooltip:"Checking this will create a .exportlog.txt file at the export location."
 		checkbox noTranslations "Force no translations" width:130 height:15 checked:false tooltip:"If checked, any bone with bone translation will be ignored for positioning export. Except first bone!"
 		label meshExportSection " === MESHES ===" height:15 tooltip:"The first section applies for exporting meshes!" align:#center
+		--checkbox standardExportMaterialPropertiesCheckbox "Use Standard Material" width:130 height:15 checked:true tooltip:"Ignore any material defined color, opacity, emissive etc properties and write defaults to output .cas file."
+		checkbox exportNoBackfaceCulling "Backface Culling" width:130 height:15 checked:true tooltip:"Enable or disable backface culling. When on, only front-facing polygons are rendered. When off, both sides are visible (two-sided)."
 		button exportCAS "Export CAS" width:130 height:30 tooltip:"Export .CAS Mesh"
 		label animationExportSection " === ANIMATIONS ===" height:15 tooltip:"The section below only applies for animation export!" align:#center
 		spinner startFrame "Start Frame:" range:(RTWCas_GetStartFrame()) type:#integer tooltip:"Set the start frame for animation to export" align:#center width:75 scale:1
@@ -3794,8 +4037,10 @@ utility RTWCasTools "RTW Cas Tools"
 			--- TEXTURES
 			---		
 			-- write texture chunks
+			local backfaceCulling = exportNoBackfaceCulling.checked
+			--local defaultMaterial = standardExportMaterialPropertiesCheckbox.checked
 			textureSectionChunk = RTWCas_TEXTUREHEADER()
-			textureSectionChunk.Write casFile sceneTextures logFile
+			textureSectionChunk.Write casFile sceneTextures logFile backfaceCulling:backfaceCulling standardMaterialProperties:true
 			if(writeLog == true) then
 			(
 				format " # =========================  End of chunk   ============================  \t\t%\n" (RTWCas_GetPointerPosition casFile) to:logFile
