@@ -43,8 +43,10 @@ script (or drag it onto the viewport). The tool appears in the **Utilities** pan
     (v1's `InitialPosition` is used as a fallback when `cas_base_pose` is missing)
   - **root**: `cas_anim_format` (packed / scene) — the animation export format, set by the last import
   - **meshes**: `cas_mesh_index`, `cas_kind` (rigid / flexi / weighted), `cas_alpha`, `cas_props`, `cas_group`
-- Imported normals are stored as explicit normals; exported normals are the final Max normals (explicit, or
-  derived from smoothing groups).
+- Imported normals come in as plain smoothing groups when those reproduce the file's normals, so the mesh can
+  still be re-smoothed (Smooth modifier, smoothing groups). Only meshes with custom normals get explicit normals,
+  which override smoothing groups (Edit Normals > Reset clears them). Exported normals are the final Max normals
+  (explicit, or derived from smoothing groups).
 - Vertex colours live in the vertex colour channel (map 0), vertex alpha in the alpha channel (map -2). The
   viewport shows them on meshes that use them (tinted for colour, white-with-alpha for alpha) — toggle via
   Object Properties > Display Properties > Vertex Channel Display.
@@ -53,10 +55,25 @@ script (or drag it onto the viewport). The tool appears in the **Utilities** pan
 
 ## Features
 
+### Panel layout
+
+- Below the Info header, the tool is split into collapsible sections: **Settings**, **Skeleton**, **Bone
+  Flags**, **Import**, **Export**, **Animations** and **Debug**.
+- All sections start collapsed. Click a section's title bar to expand or collapse it.
+- Which sections are expanded is remembered while Max runs, also when the tool reopens after an import or a
+  script reload. A new Max session starts with all sections collapsed again.
+- The options in each section (checkboxes, spinners, dropdowns) are kept as well while Max runs.
+
 ### Model import
 
 - **Import CAS** — imports a `.cas` model: rigid, flexi and weighted skinned meshes, and the skeleton.
-- **Axis mapping (root)** — "Scene Root (RTW)" or "Armature (Collada)", chosen before import.
+  A model with no bones besides its Scene Root (e.g. most buildings and props) imports as plain meshes,
+  without a root or armature; export writes the Scene Root by itself.
+- **Materials** — only CAS materials that have a texture become a Max material, named after the texture name
+  stored in the CAS without its folder (e.g. `##water.tga.dds`). Meshes whose CAS material has no texture get
+  no material. The full texture name is kept with the material, so export writes it unchanged even when the
+  texture file wasn't found.
+- **Axis mapping (root)** — "Armature (Collada)" (default) or "Scene Root (RTW)", chosen before import.
 - **Units / m** — Max units per game metre (CAS files store metres); import multiplies positions by this
   value, export divides by it, so use the same value both ways.
 - **Import anim keys** — also imports the keyframes stored in the model file (unit models carry a stand
@@ -65,11 +82,19 @@ script (or drag it onto the viewport). The tool appears in the **Utilities** pan
 ### Model export
 
 - **Export CAS** — exports the scene as a `.cas` model.
+- **Author** — when checked, exported models and animations get an `AUTHOR` line in their info block, above
+  `CAS_TYPE`, `EXPORT_DATE` and `EXPORTER`, with the name picked in the list below it. **Edit...** opens a
+  dialog to add, remove, rename and reorder the names. The names, the picked one and the checkbox are
+  remembered between Max sessions (`plugcfg\RexCas.ini`).
 - **Skinned meshes as** — "As imported" / "Flexi (vanilla)" / "Weighted (REX)": flexi is one bone per
   vertex (works in vanilla RTW and RR); weighted blends a bone with its parent — supported by REX, and
   also by OG RTW via `model_flexi_m`, though only in a limited form there.
 - **Selected meshes only** — export only the current selection.
 - **Ignore Hidden / Frozen** — skip hidden/frozen meshes, bones and armatures (and their descendants).
+- **Auto Smooth** — recomputes smoothing groups by face angle before export, with an **Angle** spinner for the
+  threshold in degrees, like the old Smooth modifier's "Auto Smooth" button. Only applied to the temporary
+  export copy, never the scene mesh itself; off by default, in which case normals are read as the mesh
+  already has them (its own smoothing groups, or an Edit Normals modifier / explicit normals if present).
 - **Animated (all frames)** — for animated buildings/engines: writes every frame of the animation range
   into the model file instead of just the bind pose.
 - **Export LODs** — also writes reduced copies next to the full model: `name_lod0.cas` (full) and

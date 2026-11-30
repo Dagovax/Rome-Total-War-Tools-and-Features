@@ -22,6 +22,15 @@
     v1.20 -- boolean writing fix for older Max versions
     v2.00 -- rewrite on a C# library: skinned (flexi / weighted) meshes, all CAS model types, scene and packed
              animations, automatic animation format, progress dialog
+    v2.01 -- Auto Smooth export option: optional angle-based smoothing groups on the export snapshot only
+    v2.02 -- model import: root-only files import as plain meshes, Collada axis by default, untextured materials
+             are not created and textured ones are named after their texture; normals stay smoothing groups (re-smoothable)
+             when those reproduce the file's normals, explicit only otherwise
+    v2.03 -- "Author" export option (AUTHOR line in the info block, kept in RexCas.ini); info block values aligned
+    v2.04 -- Author picked from a list of names (Edit... dialog to add, remove, rename and reorder them); reloading
+             the script no longer leaves a second copy of the tool in the Utilities panel
+    v2.05 -- the panel sections (Settings, Skeleton, Bone Flags, Import, Export, Animations, Debug) are collapsible
+             rollouts: collapsed when Max starts, then they keep the state you give them while Max runs
 
     Import / export of Rome: Total War CAS models (rigid, flexi and weighted skinned meshes) and animations
     (scene CAS and the packed format the game uses for units).
@@ -33,7 +42,18 @@
       - Nodes (bones) are helpers (Dummy / Point), Max bones or biped parts linked under the root node.
         The root is "Scene Root" for the RTW axis mapping and "Armature" for Collada (as in v1); export and
         animation import pick the mapping from the root name. The game file always calls it "Scene Root".
-      - The tool lives in the Utilities panel under the name stored in RexCas_ToolName.
+        The Axis mapping defaults to Collada ("Armature"); it is used for model import and scenes without a root.
+      - A model with no nodes besides its root imports as plain meshes without a root (unless its root animation is
+        imported); export writes the file's "Scene Root" by itself.
+      - Materials: only CAS materials with a texture are created, named after the texture name in the CAS without
+        its folder (e.g. ##water.tga.dds); meshes with an untextured material get none. The full texture name
+        (with its folder) is kept in the material's app data, so export writes it unchanged even when the texture
+        file was not found.
+      - The tool lives in the Utilities panel under the name stored in RexCas_ToolName. Its sections are rollouts
+        added under it (RexCas_Rollouts), collapsed at first; click a section's title bar to expand it.
+      - Exported files carry an info block (AUTHOR, CAS_TYPE, EXPORT_DATE, EXPORTER); AUTHOR is written when
+        "Author" is checked, with the name picked in the list under it (Edit... manages the names). The names, the
+        picked one and the checkbox are kept in plugcfg\RexCas.ini (sections Authors and Export).
       - "Ignore Hidden / Frozen" applies to model and animation export, including bones, armatures and their
         descendants. Disable it to include them. CAS still requires its own "Scene Root" file node.
       - Rigid meshes are linked to the node they follow; meshes with a Skin modifier are exported as
@@ -46,8 +66,12 @@
                   (the v1 script's InitialPosition is used when cas_base_pose is missing)
           root:   cas_anim_format (packed / scene): the animation export format, set by the last import
           meshes: cas_mesh_index, cas_kind (rigid / flexi / weighted), cas_alpha, cas_props, cas_group
-      - Imported normals are stored as explicit normals; exported normals are the final Max normals
-        (explicit or from smoothing groups).
+      - Imported normals come in as smoothing groups when those give the CAS normals (the mesh stays re-smoothable
+        with a Smooth modifier), else as explicit normals, which override smoothing groups (Edit Normals > Reset
+        clears them). Exported normals are the final Max normals (explicit or from smoothing groups).
+      - "Auto Smooth" recomputes smoothing groups by face angle before export (like the old Smooth modifier's
+        Auto Smooth button), only on the temporary export snapshot; the scene mesh and its own smoothing
+        groups are never touched. Off by default: normals are read as the mesh already has them.
       - Vertex colours live in the vertex colour channel (map 0), vertex alpha in the alpha channel (map -2).
         On import the viewport shows them on meshes that use them (tinted: colour, white with alpha: alpha);
         switch in Object Properties > Display Properties > Vertex Channel Display.
@@ -109,6 +133,9 @@ global RexCas_Axis
 global RexCas_Scale
 global RexCas_NoUI
 global RexCasTools
+-- the collapsible sections of the tool (rollouts added under RexCasTools) and which of them are expanded
+global RexCasRoSettings, RexCasRoSkeleton, RexCasRoFlags, RexCasRoImport, RexCasRoExport, RexCasRoAnims, RexCasRoDebug
+global RexCas_Sections
 global RexCasProgress
 global RexCas_ProgPct = -1
 global RexCas_ProgText = ""
@@ -125,8 +152,39 @@ global RexCas_VersionText = formattedPrint RexCas_Version format:".2f"
 if RexCas_VersionText[RexCas_VersionText.count] == "0" do
     RexCas_VersionText = substring RexCas_VersionText 1 (RexCas_VersionText.count - 1)
 global RexCas_ToolName = "RTW Cas Tools v" + RexCas_VersionText
-if RexCas_Axis == undefined do RexCas_Axis = 0
+-- Collada by default; a choice made in the Axis mapping list is kept for the Max session
+global RexCas_AxisChosen
+if RexCas_Axis == undefined or RexCas_AxisChosen != true do RexCas_Axis = 1
 if RexCas_Scale == undefined do RexCas_Scale = 1.0
+-- material app data slot holding the CAS texture name as written in the file (the material is named after the file)
+global RexCas_TexAppData = 7301
+-- "Author" of exported files, kept in plugcfg\RexCas.ini so it survives script reloads and Max restarts: the names to
+-- pick from (section [Authors]: Count, 1..n), the picked one and whether exports carry it ([Export] Author, AuthorOn)
+global RexCas_Ini = (getDir #plugcfg) + "\\RexCas.ini"
+global RexCas_Authors = #()
+global RexCas_Author = getINISetting RexCas_Ini "Export" "Author"
+global RexCas_AuthorOn = (getINISetting RexCas_Ini "Export" "AuthorOn") == "1"
+fn RexCas_SaveAuthors =
+(
+    delIniSetting RexCas_Ini "Authors"
+    setINISetting RexCas_Ini "Authors" "Count" (RexCas_Authors.count as string)
+    for i = 1 to RexCas_Authors.count do setINISetting RexCas_Ini "Authors" (i as string) RexCas_Authors[i]
+)
+fn RexCas_LoadAuthors =
+(
+    RexCas_Authors = #()
+    local n = (getINISetting RexCas_Ini "Authors" "Count") as integer
+    if n != undefined do for i = 1 to n do
+    (
+        local s = trimLeft (trimRight (getINISetting RexCas_Ini "Authors" (i as string)))
+        if s != "" and findItem RexCas_Authors s == 0 do append RexCas_Authors s
+    )
+    -- v2.03 kept one typed name: it becomes the first name of the list
+    if RexCas_Authors.count == 0 and RexCas_Author != "" do (append RexCas_Authors RexCas_Author; RexCas_SaveAuthors())
+    if findItem RexCas_Authors RexCas_Author == 0 do RexCas_Author = if RexCas_Authors.count > 0 then RexCas_Authors[1] else ""
+)
+RexCas_LoadAuthors()
+fn RexCas_ExportAuthor = if RexCas_AuthorOn then RexCas_Author else ""
 
 -- ---------------------------------------------------------------------------------------------------------
 -- library
@@ -492,10 +550,15 @@ fn RexCas_UseGameFps =
 -- Top-level bones: the nodes linked straight to the root, which carry the movement of the skeleton.
 fn RexCas_TopIndices targets = for i = 2 to targets.count where targets[i] != undefined and (targets[i].parent == targets[1] or targets[i].parent == undefined) collect i
 
+-- Only CAS materials with a texture become a Max material, named after the texture name in the CAS without its
+-- folder (e.g. ##water.tga.dds). Untextured ones return undefined.
 fn RexCas_MakeMaterial im m =
 (
     local tex = im.MaterialTexture m
-    local mat = StandardMaterial name:(if tex == "" then ("cas_material_" + m as string) else tex)
+    if tex == "" do return undefined
+    local p = im.MaterialTexturePath m
+    local mat = StandardMaterial name:(filenameFromPath (substituteString tex "/" "\\"))
+    setAppData mat RexCas_TexAppData tex
     local v = im.MaterialValues m
     mat.adLock = false
     mat.opacity = v[1] * 100.0
@@ -505,13 +568,12 @@ fn RexCas_MakeMaterial im m =
     mat.specular = color (v[11] * 255) (v[12] * 255) (v[13] * 255)
     mat.glossiness = amax 0.0 (amin 100.0 (v[14] * 100.0))
     mat.twoSided = not (im.MaterialCull m)
-    local p = im.MaterialTexturePath m
     if p != "" then
     (
         mat.diffuseMap = Bitmaptexture filename:p
         showTextureMap mat true
     )
-    else if tex != "" do format "%: texture not found: %\n" RexCas_ToolName tex
+    else format "%: texture not found: %\n" RexCas_ToolName tex
     mat
 )
 
@@ -526,6 +588,8 @@ fn RexCas_AlphaMaterial mat cache m =
     (
         local a = copy mat
         a.name = mat.name + " (alpha)"
+        local t = getAppData mat RexCas_TexAppData
+        if t != undefined do setAppData a RexCas_TexAppData t
         a.opacityMap = Bitmaptexture filename:mat.diffuseMap.filename monoOutput:1
         showTextureMap a true
         cache[m + 1] = a
@@ -594,7 +658,8 @@ fn RexCas_BuildMesh im =
     m
 )
 
--- Stores the CAS normals (one per face corner) as explicit normals, then collapses them into the meshes.
+-- Stores the CAS normals (one per face corner) as explicit normals, then collapses them into the meshes. Meshes whose
+-- smoothing groups already give these normals keep plain smoothing groups instead, so they stay re-smoothable.
 -- One Edit_Normals instance serves all meshes, since each Modify panel switch costs far more than the normals.
 fn RexCas_SetNormals objs nrms p0:0 p1:100 =
 (
@@ -603,6 +668,7 @@ fn RexCas_SetNormals objs nrms p0:0 p1:100 =
     select objs
     local en = Edit_Normals()
     modPanel.addModToSelection en ui:on
+    local plain = #()
     for i = 1 to objs.count do
     (
         local o = objs[i]
@@ -621,6 +687,22 @@ fn RexCas_SetNormals objs nrms p0:0 p1:100 =
             local w = want[id]
             if w == undefined then want[id] = n else if not split and (distance w n) > 0.0001 do split = true
         )
+        -- smoothing groups that already give the CAS normals stay in charge (no explicit normals), so the mesh can
+        -- still be re-smoothed (Smooth modifier, smoothing groups); explicit normals would override them
+        local bySmoothing = not split
+        local why = if split then "faces sharing a smoothed vertex need different normals" else ""
+        if bySmoothing do try
+        (
+            try (en.RecomputeNormals node:o) catch ()
+            for id = 1 to want.count while bySmoothing do
+                if want[id] != undefined do
+                (
+                    local d = dot (normalize (en.GetNormal id node:o)) want[id]
+                    if d < 0.9995 do (bySmoothing = false; why = "smoothing groups give a normal " + (formattedPrint (acos (amax -1.0 (amin 1.0 d))) format:".1f") + " degrees off")
+                )
+        )
+        catch (bySmoothing = false; why = "reading the normals failed: " + (getCurrentException()))
+        if not bySmoothing do format "%: %: explicit normals (%)\n" RexCas_ToolName o.name why
         if split then
         (
             -- corners sharing a Max normal need different normals: give every corner its own
@@ -631,12 +713,88 @@ fn RexCas_SetNormals objs nrms p0:0 p1:100 =
                 en.SetNormal (en.GetNormalID f c node:o) [nrm[k - 2], nrm[k - 1], nrm[k]] node:o
             )
         )
-        else for id = 1 to want.count where want[id] != undefined do en.SetNormal id want[id] node:o
-        en.MakeExplicit selection:#{1..(en.GetNumNormals node:o)} node:o
+        else if not bySmoothing do for id = 1 to want.count where want[id] != undefined do en.SetNormal id want[id] node:o
+        if not bySmoothing do en.MakeExplicit selection:#{1..(en.GetNumNormals node:o)} node:o
+        append plain bySmoothing
     )
     max create mode
     clearSelection()
-    for o in objs do collapseStack o
+    -- a collapsed Edit_Normals leaves specified normals behind even without explicit ones, which lock the shading
+    -- (smoothing group changes are ignored), so meshes that need nothing beyond their smoothing groups drop it
+    local nPlain = 0
+    for i = 1 to objs.count do
+    (
+        if plain[i] do (deleteModifier objs[i] en; nPlain += 1)
+        collapseStack objs[i]
+    )
+    format "%: normals: % mesh(es) by smoothing groups, % with explicit normals\n" RexCas_ToolName nPlain (objs.count - nPlain)
+)
+
+-- Union-find helpers for RexCas_AutoSmooth. Top-level on purpose: MAXScript nested fns can't reference
+-- the enclosing function's locals, and that includes sibling nested fns.
+fn RexCas_UfFind par i = (local r = i; while par[r] != r do r = par[r]; r)
+fn RexCas_UfUnion par a b = (local ra = RexCas_UfFind par a; local rb = RexCas_UfFind par b; if ra != rb do par[ra] = rb)
+
+-- Recomputes smoothing groups on a standalone Mesh snapshot by face-normal angle, like the old Smooth
+-- modifier's "Auto Smooth" button: faces across an edge within thresholdDeg of each other share a
+-- smoothing group (soft edge), faces further apart get different groups (hard edge). Only ever runs on a
+-- temporary export snapshot (see RexCas_DoExportModel), never the real scene object, so it can't disturb
+-- whatever smoothing groups the artist already has in their own modifier stack.
+fn RexCas_AutoSmooth tm thresholdDeg =
+(
+    local nf = getNumFaces tm
+    if nf == 0 do return ok
+    local nv = getNumVerts tm
+    local cosThresh = cos thresholdDeg
+    local fnorms = for f = 1 to nf collect (getFaceNormal tm f)
+    local faceVerts = for f = 1 to nf collect
+    (
+        local fc = getFace tm f
+        #(fc.x as integer, fc.y as integer, fc.z as integer)
+    )
+    local vertFaces = for i = 1 to nv collect #()
+    for f = 1 to nf do for v in faceVerts[f] do append vertFaces[v] f
+
+    -- union-find: faces merge into one smoothing cluster across any edge within the angle threshold
+    local parent = for i = 1 to nf collect i
+    -- faces across a hard edge (over threshold) still need different bits where they actually touch
+    local hardNeighbors = for i = 1 to nf collect #()
+    for f = 1 to nf do
+    (
+        local vi = faceVerts[f]
+        for e = 1 to 3 do
+        (
+            local a = vi[e]
+            local b = vi[(mod e 3) + 1]
+            for g in vertFaces[a] where g != f and (findItem vertFaces[b] g) > 0 do
+            (
+                if (dot fnorms[f] fnorms[g]) >= cosThresh then RexCas_UfUnion parent f g
+                else (appendIfUnique hardNeighbors[f] g; appendIfUnique hardNeighbors[g] f)
+            )
+        )
+    )
+
+    -- one smoothing-group bit per cluster, picking the lowest bit not already used by a hard-edge
+    -- neighbour cluster seen so far (bits are safely reused far apart, since only adjacent faces matter)
+    local clusterBit = #()
+    for f = 1 to nf do
+    (
+        local r = RexCas_UfFind parent f
+        if clusterBit[r] == undefined do
+        (
+            local taken = #{}
+            for g in hardNeighbors[f] do
+            (
+                local rg = RexCas_UfFind parent g
+                if clusterBit[rg] != undefined do taken[clusterBit[rg]] = true
+            )
+            local sgBit = 1
+            while taken[sgBit] and sgBit < 31 do sgBit += 1
+            clusterBit[r] = sgBit
+        )
+        setFaceSmoothGroup tm f ((2 ^ (clusterBit[r] - 1)) as integer)
+    )
+    ok
 )
 
 -- Final normals per face corner of world-space snapshots (explicit normals included, which getFaceRNormals ignores).
@@ -750,6 +908,8 @@ fn RexCas_SkinSingleNode sk nodes =
 )
 
 -- Imports a CAS model: nodes become Dummy helpers under "Scene Root", meshes are linked / skinned to them.
+-- A file with no nodes besides its root imports as plain meshes, without a root (export adds the file's root
+-- again); only when its root animation is imported the root is created, to carry the keys.
 fn RexCas_DoImportModel fpath importAnim keepNormals =
 (
     RexCas_Progress 0 msg:"Reading file"
@@ -757,9 +917,10 @@ fn RexCas_DoImportModel fpath importAnim keepNormals =
     im.Load fpath RexCas_Axis RexCas_Scale
     sliderTime = 0f
     local nodes = #()
+    local hasRoot = im.NodeCount > 1 or (importAnim and im.NodeCount == 1 and im.FrameCount > 1)
     local w0 = im.NodeWorldsMax 0
     local bsz = 0.03 * RexCas_Scale
-    for i = 0 to im.NodeCount - 1 do
+    if hasRoot do for i = 0 to im.NodeCount - 1 do
     (
         RexCas_ProgressStep 2 10 (i + 1) im.NodeCount msg:"Creating nodes"
         local d = Dummy name:(if i == 0 then RexCas_RootName RexCas_Axis else im.NodeName i) boxsize:[bsz, bsz, bsz]
@@ -774,7 +935,7 @@ fn RexCas_DoImportModel fpath importAnim keepNormals =
     )
     local nkeys = 1
     local fpsNote = ""
-    if importAnim and im.FrameCount > 1 do
+    if importAnim and im.FrameCount > 1 and nodes.count > 0 do
     (
         fpsNote = RexCas_UseGameFps()
         nkeys = RexCas_ApplyAnim im nodes 0 p0:10 p1:25
@@ -797,7 +958,7 @@ fn RexCas_DoImportModel fpath importAnim keepNormals =
         im.PrepareMesh i
         local obj = RexCas_BuildMesh im
         append nrms im.MNormals
-        if im.MMtrl >= 0 and im.MMtrl < mats.count do
+        if im.MMtrl >= 0 and im.MMtrl < mats.count and mats[im.MMtrl + 1] != undefined do
             obj.material = if im.MAlpha then RexCas_AlphaMaterial mats[im.MMtrl + 1] alphaMats im.MMtrl else mats[im.MMtrl + 1]
         RexCas_SetProp obj "cas_mesh_index" i
         RexCas_SetProp obj "cas_kind" im.MKind
@@ -808,7 +969,7 @@ fn RexCas_DoImportModel fpath importAnim keepNormals =
         (
             obj.transform = RexCas_Mat im.MTM 0
             local bn = if im.MNode >= 0 and im.MNode < nodes.count then nodes[im.MNode + 1] else undefined
-            if RexCas_Axis == 1 then
+            if RexCas_Axis == 1 and nodes.count > 0 then
             (
                 -- Collada: every mesh lives under the Armature and is skinned, rigid ones to their one bone
                 obj.parent = nodes[1]
@@ -819,6 +980,12 @@ fn RexCas_DoImportModel fpath importAnim keepNormals =
                 if bn != undefined do obj.parent = bn
                 append rigidBone undefined
             )
+            append skinData undefined
+        )
+        else if nodes.count == 0 then
+        (
+            -- root-only file: everything follows the root, so a plain mesh
+            append rigidBone undefined
             append skinData undefined
         )
         else
@@ -838,10 +1005,12 @@ fn RexCas_DoImportModel fpath importAnim keepNormals =
     )
     RexCas_Progress 100 msg:"Done"
     -- units (skinned) animate with the packed format, engines / buildings with scene CAS animations
-    RexCas_SetProp nodes[1] "cas_anim_format" (if (for d in skinData where d != undefined collect d).count > 0 then "packed" else "scene")
+    if nodes.count > 0 do
+        RexCas_SetProp nodes[1] "cas_anim_format" (if (for d in skinData where d != undefined collect d).count > 0 then "packed" else "scene")
     max create mode
     clearSelection()
-    local s = "Imported " + (filenameFromPath fpath) + ": " + nodes.count as string + " nodes, " + objs.count as string + " meshes, " + mats.count as string + " materials"
+    local nmats = (for m in mats where m != undefined collect m).count
+    local s = "Imported " + (filenameFromPath fpath) + ": " + nodes.count as string + " nodes, " + objs.count as string + " meshes, " + nmats as string + " materials"
     if nkeys > 1 do s += ", " + nkeys as string + " animation frames"
     if im.Warnings != "" do s += "\n\nWarnings:\n" + im.Warnings
     if fpsNote != "" do s += "\n\n" + fpsNote
@@ -1095,6 +1264,7 @@ fn RexCas_MaterialIndex ex mat cache =
             if (isProperty mat #twoSided) do cull = not mat.twoSided
             local maps = getClassInstances Bitmaptexture target:mat
             for bm in maps while tex == "" do if bm.filename != undefined and bm.filename != "" do tex = ex.TextureNameOf bm.filename
+            if tex == "" do (local t = getAppData mat RexCas_TexAppData; if t != undefined do tex = t)
             if tex == "" and (matchPattern mat.name pattern:"*.tga") do tex = mat.name
         )
         local idx = ex.AddMaterial tex vals cull
@@ -1250,10 +1420,12 @@ fn RexCas_Result info ex warnings =
 
 -- Exports the scene as a CAS model. skinMode: #asImported, #flexi or #weighted.
 -- lods: undefined, or #("80 50 10", minVerts): also writes reduced copies (see MaxExporter.SaveModelLods).
-fn RexCas_DoExportModel fpath skinMode selectedOnly allFrames skipHidden lods:undefined =
+-- autoSmooth: recompute smoothing groups by face angle (autoSmoothAngle, degrees) on the export snapshot only.
+fn RexCas_DoExportModel fpath skinMode selectedOnly allFrames skipHidden lods:undefined autoSmooth:false autoSmoothAngle:45.0 =
 (
     local ex = RexCas_New "MaxExporter"
     ex.ToolName = RexCas_ToolName
+    ex.Author = RexCas_ExportAuthor()
     ex.Begin (RexCas_SceneAxis skipHidden:skipHidden) RexCas_Scale (1.0 / frameRate)
     RexCas_Progress 0 msg:"Nodes"
     local root = RexCas_FindRoot skipHidden:skipHidden
@@ -1287,7 +1459,11 @@ fn RexCas_DoExportModel fpath skinMode selectedOnly allFrames skipHidden lods:un
         RexCas_ProgressStep 25 35 i objs.count msg:("Mesh: " + o.name)
         local tm = at time t0 (snapshotAsMesh o)
         if tm.numverts == 0 or tm.numfaces == 0 then (append warnings (o.name + ": no faces, skipped"); delete tm)
-        else (append tms tm; append keep o)
+        else
+        (
+            if autoSmooth do RexCas_AutoSmooth tm autoSmoothAngle
+            append tms tm; append keep o
+        )
     )
     local nrms = RexCas_GetNormals tms p0:35 p1:60
     for i = 1 to keep.count do
@@ -1328,6 +1504,7 @@ fn RexCas_DoExportAnim fpath packed t0 t1 noTrans skipHidden:true =
 (
     local ex = RexCas_New "MaxExporter"
     ex.ToolName = RexCas_ToolName
+    ex.Author = RexCas_ExportAuthor()
     ex.Begin (RexCas_SceneAxis skipHidden:skipHidden) RexCas_Scale (1.0 / frameRate)
     local root = RexCas_FindRoot skipHidden:skipHidden
     local nodes = RexCas_CollectNodes root skipHidden:skipHidden
@@ -1444,10 +1621,10 @@ fn RexCas_ImportAnimSequenceXml xml startF:0 place:#replace syncPos:true tcb:fal
     "Sequence file " + (filenameFromPath xml) + ": " + s
 )
 
-fn RexCas_ExportModel fpath skinMode:#asImported selectedOnly:false allFrames:false skipHidden:true lods:undefined =
+fn RexCas_ExportModel fpath skinMode:#asImported selectedOnly:false allFrames:false skipHidden:true lods:undefined autoSmooth:false autoSmoothAngle:45.0 =
 (
     local s
-    try (s = with redraw off (RexCas_DoExportModel fpath skinMode selectedOnly allFrames skipHidden lods:lods)) catch (completeRedraw(); throw())
+    try (s = with redraw off (RexCas_DoExportModel fpath skinMode selectedOnly allFrames skipHidden lods:lods autoSmooth:autoSmooth autoSmoothAngle:autoSmoothAngle)) catch (completeRedraw(); throw())
     completeRedraw()
     s
 )
@@ -1816,10 +1993,10 @@ fn RexCas_ConfirmLodFiles f pcts =
     existing == "" or queryBox ("These files already exist:" + existing + "\n\nReplace them?") title:RexCas_ToolName
 )
 
--- Scene callbacks of the open utility: the export frame spinners follow the animation range of the scene.
+-- Scene callbacks of the open Export section: its frame spinners follow the animation range of the scene.
 fn RexCas_AutoSyncRange =
-    if RexCas_NoUI != true and classOf RexCasTools == RolloutClass and (try (RexCasTools.open) catch (false)) do
-        try (RexCasTools.syncRange()) catch ()
+    if RexCas_NoUI != true and classOf RexCasRoExport == RolloutClass and (try (RexCasRoExport.open) catch (false)) do
+        try (RexCasRoExport.syncRange()) catch ()
 
 fn RexCas_RangeCallbacks enable =
 (
@@ -1829,14 +2006,20 @@ fn RexCas_RangeCallbacks enable =
             callbacks.addScript ev "RexCas_AutoSyncRange()" id:#RexCasRange
 )
 
--- Reloading: the open utility must be closed before it is redefined (redefining an open rollout crashes Max).
--- closeUtility only works reliably with the Utilities panel showing, so switch to it first; stop the reload with
--- a message rather than crash when the old utility still won't close.
-if RexCas_NoUI != true and classOf RexCasTools == RolloutClass and (try (RexCasTools.open) catch (false)) do
+-- Reloading: the old utility must be closed before it is redefined (redefining an open rollout crashes Max, and one
+-- left behind shows up next to the new one). While another command panel shows, .open is false, yet Max puts the
+-- utility back when the Utilities panel returns; closeUtility only works reliably with the Utilities panel showing.
+-- So close it regardless, before and after switching to the Utilities panel (its close handler removes the sections);
+-- stop the reload with a message rather than crash when the old utility or a section still won't close.
+if RexCas_NoUI != true and classOf RexCasTools == RolloutClass do
 (
+    try (closeUtility RexCasTools) catch ()
     try (setCommandPanelTaskMode #utility) catch ()
     try (closeUtility RexCasTools) catch ()
-    if (try (RexCasTools.open) catch (false)) do
+    local stillOpen = try (RexCasTools.open) catch (false)
+    for ro in #(RexCasRoSettings, RexCasRoSkeleton, RexCasRoFlags, RexCasRoImport, RexCasRoExport, RexCasRoAnims, RexCasRoDebug) \
+        where classOf ro == RolloutClass and (try (ro.open) catch (false)) do stillOpen = true
+    if stillOpen do
         throw (RexCas_ToolName + " could not close its open panel to reload. Close the " + RexCas_ToolName + " utility (Utilities panel, or restart Max) and run the script again.")
 )
 
@@ -1908,11 +2091,16 @@ utility RexCasTools "RTW Cas Tools"
     )
     group "Export"
     (
+        checkbox cbAuthor "Author:" width:70 height:15 checked:RexCas_AuthorOn across:2 tooltip:"Write an AUTHOR line with the picked name into the info block of every exported model and animation. Kept between Max sessions."
+        button btnAuthors "Edit..." width:50 height:18 align:#right offset:[0, -1] tooltip:"Add, remove, rename or reorder the author names of the list. Kept between Max sessions."
+        dropdownlist ddAuthor "" items:RexCas_Authors width:130 align:#center enabled:RexCas_AuthorOn tooltip:"The name written as AUTHOR into exported files."
         label lblExpModel " === MESHES ===" height:15 align:#center
         label lblSkin "Skinned meshes as:" width:130
         radiobuttons rbSkin "" labels:#("As imported", "Flexi (vanilla)", "Weighted (REX)") columns:1 width:130 tooltip:"Flexi: 1 bone per vertex, works in vanilla RTW. Weighted: a bone blended with its parent, REX only. As imported: weighted if the mesh was imported as weighted, else flexi."
         checkbox cbSelOnly "Selected meshes only" width:130 height:15
         checkbox cbSkipHidden "Ignore Hidden / Frozen" width:130 height:15 checked:true tooltip:"Applies to model and animation export: skip hidden / frozen meshes, bones and armatures, including their descendants. Turn off to export them too."
+        checkbox cbAutoSmooth "Auto Smooth" width:130 height:15 tooltip:"Recompute smoothing groups by face angle before export, like the old Smooth modifier's Auto Smooth button. Only applied to the temporary export copy: the scene mesh itself is never touched."
+        spinner spSmoothAngle "Angle:" type:#float range:[0.0, 180.0, 45.0] width:75 align:#center enabled:false tooltip:"Faces within this angle of each other (in degrees) are smoothed together; a bigger angle smooths over sharper edges."
         checkbox cbAnimModel "Animated (all frames)" width:130 height:15 tooltip:"Write every frame of the animation range (animated buildings / engines). Off: the first frame is the bind pose."
         checkbox cbLods "Export LODs" width:130 height:15 tooltip:"Also write reduced copies of the model next to it: name_lod0.cas (full) and name_lod1..3.cas. The scene is not changed: the meshes are reduced while exporting, keeping uv seams, hard edges, material borders, open edges and skin weights."
         spinner spLod1 "LOD1 pct:" type:#integer range:[0, 99, 80] width:75 align:#center enabled:false tooltip:"Vertices kept in LOD1, in percent of LOD0. 0 = no LOD1."
@@ -1961,9 +2149,40 @@ utility RexCasTools "RTW Cas Tools"
         spExpEnd.value = animationRange.end.frame as integer
     )
 
+    -- the author list after a change of the names: the picked name stays picked (else the first name)
+    fn updateAuthors =
+    (
+        local i = findItem RexCas_Authors RexCas_Author
+        if i == 0 and RexCas_Authors.count > 0 do i = 1
+        RexCas_Author = if i > 0 then RexCas_Authors[i] else ""
+        ddAuthor.items = RexCas_Authors
+        ddAuthor.selection = i
+        ddAuthor.enabled = cbAuthor.checked
+        setINISetting RexCas_Ini "Export" "Author" RexCas_Author
+    )
+    fn editAuthors =
+    (
+        local names = ""
+        for n in RexCas_Authors do names += n + "\n"
+        local hint = "The names to pick as Author in the Export panel. The picked name is written as the AUTHOR line of every exported .cas file. Empty rows are left out."
+        local res = try ((RexCas_New "FileDialogs").EditNames "Author names" hint names (windows.getMAXHWND())) catch (RexCas_Error(); "")
+        if res != "" do
+        (
+            local old = findItem RexCas_Authors RexCas_Author
+            local oldCount = RexCas_Authors.count
+            local lines = filterString res "\r\n"
+            RexCas_Authors = for i = 2 to lines.count collect lines[i]
+            -- renamed: same number of names and the picked one gone, so the name on its row is picked
+            if findItem RexCas_Authors RexCas_Author == 0 and old > 0 and RexCas_Authors.count == oldCount do RexCas_Author = RexCas_Authors[old]
+            RexCas_SaveAuthors()
+            updateAuthors()
+        )
+    )
+
     on RexCasTools open do
     (
         RexCasTools.title = RexCas_ToolName
+        updateAuthors()
         titleLabel2.text = "v" + RexCas_VersionText
         if RexCas_FindRoot() != undefined do RexCas_Axis = RexCas_SceneAxis()
         ddAxis.selection = RexCas_Axis + 1
@@ -1984,6 +2203,7 @@ utility RexCasTools "RTW Cas Tools"
         if st != undefined and st.count >= 19 do cbAnimSeq.checked = st[19]
         if st != undefined and st.count >= 20 do cbExpSeq.checked = st[20]
         if st != undefined and st.count >= 22 do (cbImpXml.checked = st[21]; cbExpXml.checked = st[22])
+        if st != undefined and st.count >= 24 do (cbAutoSmooth.checked = st[23]; spSmoothAngle.value = st[24])
         updatePlace()
         updateLods()
         syncRange()
@@ -1995,7 +2215,7 @@ utility RexCasTools "RTW Cas Tools"
         RexCas_UIState = #(cbModelAnim.checked, rbSkin.state, cbSelOnly.checked, cbSkipHidden.checked, cbAnimModel.checked, spStart.value,
             rbRot.state, ddPlace.selection, cbSyncPos.checked, cbNoTrans.checked, cbCurFrame.checked, [spExpStart.value, spExpEnd.value], ddAnimFmt.selection,
             cbLods.checked, spLod1.value, spLod2.value, spLod3.value, spLodMin.value, cbAnimSeq.checked, cbExpSeq.checked,
-            cbImpXml.checked, cbExpXml.checked)
+            cbImpXml.checked, cbExpXml.checked, cbAutoSmooth.checked, spSmoothAngle.value)
     )
 
     fn setFlag force skip =
@@ -2007,12 +2227,27 @@ utility RexCasTools "RTW Cas Tools"
         )
     )
 
-    on ddAxis selected i do RexCas_Axis = i - 1
+    on ddAxis selected i do (RexCas_Axis = i - 1; RexCas_AxisChosen = true)
     on spScale changed v do RexCas_Scale = v
     on ddPlace selected i do updatePlace()
     on cbAnimSeq changed v do updatePlace()
     on cbExpSeq changed v do updatePlace()
     on cbLods changed v do updateLods()
+    on cbAutoSmooth changed v do spSmoothAngle.enabled = v
+    on cbAuthor changed v do
+    (
+        ddAuthor.enabled = v
+        RexCas_AuthorOn = v
+        setINISetting RexCas_Ini "Export" "AuthorOn" (if v then "1" else "0")
+        -- nothing to pick yet: ask the names first
+        if v and RexCas_Authors.count == 0 do editAuthors()
+    )
+    on btnAuthors pressed do editAuthors()
+    on ddAuthor selected i do
+    (
+        RexCas_Author = RexCas_Authors[i]
+        setINISetting RexCas_Ini "Export" "Author" RexCas_Author
+    )
     on btnSyncRange pressed do syncRange()
     on btnForce pressed do setFlag true false
     on btnSkip pressed do setFlag false true
@@ -2075,6 +2310,8 @@ utility RexCasTools "RTW Cas Tools"
             local sel = cbSelOnly.checked
             local allF = cbAnimModel.checked
             local skip = cbSkipHidden.checked
+            local autoSm = cbAutoSmooth.checked
+            local autoSmAngle = spSmoothAngle.value
             local lods = if cbLods.checked then
                 #(spLod1.value as string + " " + spLod2.value as string + " " + spLod3.value as string, spLodMin.value)
                 else undefined
@@ -2082,7 +2319,7 @@ utility RexCasTools "RTW Cas Tools"
             local err = undefined
             RexCas_Busy = true
             RexCas_ProgressBegin ("Exporting " + filenameFromPath f)
-            try (s = RexCas_ExportModel f skinMode:mode selectedOnly:sel allFrames:allF skipHidden:skip lods:lods) catch (err = (getCurrentException()) as string)
+            try (s = RexCas_ExportModel f skinMode:mode selectedOnly:sel allFrames:allF skipHidden:skip lods:lods autoSmooth:autoSm autoSmoothAngle:autoSmAngle) catch (err = (getCurrentException()) as string)
             RexCas_Finish s err quiet:true
         )
     )
