@@ -1,32 +1,26 @@
 # RTW Cas Tools
 
 > **`RTW_CAS_v1.ms` is kept in this folder for reference only. It is no longer supported or maintained.**
-> Use **`RTW_CAS_v2.ms`** (+ `RTWCas.dll` / `src\`) for all new work. Everything below describes **v2**.
+> Use **`RTW_CAS_v2.ms`** (+ `RTWCas.dll`) for all new work. Everything below describes **v2**.
 
-Import / export tool for Rome: Total War (and REX) `.cas` models and animations, for 3ds Max 2018+.
-By Sirrianus Dagovax (Dagovax Games).
+Import / export tool for Rome: Total War, Rome: Remastered (RR) and REX `.cas` models and animations, for
+3ds Max 2018+. By Sirrianus Dagovax (Dagovax Games).
 
 ## What's new in v2
 
-v2 is a full rewrite on top of a C# library (`src\*.cs`, compiled to `RTWCas.dll`) instead of v1's pure
-MAXScript `fseek` parsing. It understands the complete CAS chunk layout across versions, instead of only
-the narrow static-mesh case v1 handled. See [`RTW_CAS_v1.ms`'s header](RTW_CAS_v1.ms) for the old tool if
-you need to compare behaviour, but do not use it for real work — it cannot export skeletons/skinned meshes
-at all, and its animation import/export relies on fragile heuristics.
+v2 is a full rewrite on top of a compiled library (`RTWCas.dll`) instead of v1's pure MAXScript `fseek`
+parsing. It understands the complete CAS chunk layout across versions, instead of only the narrow
+static-mesh case v1 handled. See [`RTW_CAS_v1.ms`'s header](RTW_CAS_v1.ms) for the old tool if you need to
+compare behaviour, but do not use it for real work — it cannot export skeletons/skinned meshes at all, and
+its animation import/export relies on fragile heuristics.
 
 ## Installation
 
-Copy this folder's `RTW_CAS_v2.ms`, `RTWCas.dll` and (optionally) `src\` into your
-`3ds Max 2018\scripts\RTWCas\` folder, then run the script (or drag it onto the viewport). The tool appears
-in the **Utilities** panel under the name shown by `RexCas_ToolName` (e.g. "RTW Cas Tools v2.0").
+Copy this folder's `RTW_CAS_v2.ms` and `RTWCas.dll` into your `3ds Max 2018\scripts\RTWCas\` folder, then
+run the script (or drag it onto the viewport). The tool appears in the **Utilities** panel under the name
+shown by `RexCas_ToolName` (e.g. "RTW Cas Tools v2.0").
 
-- If `src\*.cs` is present, the library is compiled in memory on load and rebuilt automatically whenever a
-  source file changes (name, size or date) — no build step needed while developing.
-- If `src\` is absent (a copy handed out without sources), the prebuilt `RTWCas.dll` next to the script is
-  loaded instead. Build it with `build_dll.ps1` after changing the sources.
-- If neither is found, the tool throws an error on load and the panel does not open.
-- A DLL can still be decompiled back to readable C# with free tools (ILSpy, dnSpy); shipping only the DLL
-  keeps the source out of the folder, it is **not** obfuscation.
+- If `RTWCas.dll` is missing, the tool throws an error on load and the panel does not open.
 
 ## Scene conventions
 
@@ -37,7 +31,8 @@ in the **Utilities** panel under the name shown by `RexCas_ToolName` (e.g. "RTW 
 - **"Ignore Hidden / Frozen"** applies to model and animation export (including bones/armatures and their
   descendants); disable it to include them anyway.
 - Rigid meshes are linked to the node they follow. Meshes with a Skin modifier export as **flexi** (one
-  bone per vertex, vanilla RTW) or **weighted** (a bone blended with its parent, REX only).
+  bone per vertex; vanilla RTW/RR) or **weighted** (a bone blended with its parent; REX, and also OG RTW
+  via `model_flexi_m`, though only in a limited form there).
 - Collada / "Armature" scenes: every mesh is linked to the Armature and skinned; rigid meshes get a Skin
   modifier with one bone at full weight. A mesh skinned fully to one bone round-trips as a rigid mesh.
 - User properties written on import / read on export:
@@ -68,7 +63,8 @@ in the **Utilities** panel under the name shown by `RexCas_ToolName` (e.g. "RTW 
 
 - **Export CAS** — exports the scene as a `.cas` model.
 - **Skinned meshes as** — "As imported" / "Flexi (vanilla)" / "Weighted (REX)": flexi is one bone per
-  vertex (works in vanilla RTW); weighted blends a bone with its parent (REX only).
+  vertex (works in vanilla RTW and RR); weighted blends a bone with its parent — supported by REX, and
+  also by OG RTW via `model_flexi_m`, though only in a limited form there.
 - **Selected meshes only** — export only the current selection.
 - **Ignore Hidden / Frozen** — skip hidden/frozen meshes, bones and armatures (and their descendants).
 - **Animated (all frames)** — for animated buildings/engines: writes every frame of the animation range
