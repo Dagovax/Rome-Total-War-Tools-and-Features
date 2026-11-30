@@ -31,6 +31,8 @@ script (or drag it onto the viewport). The tool appears in the **Utilities** pan
   is named **"Scene Root"** for the RTW axis mapping, or **"Armature"** for the Collada mapping (as in v1).
   Export and animation import pick the mapping from the root's name; the game file itself always calls the
   node "Scene Root".
+- After every import (model, animation or sequence) the bones show their links to their parent bone (**Display
+  Links**), including the links to the root (the first CAS bone), like the old CAS script. Display only.
 - **"Ignore Hidden / Frozen"** applies to model and animation export (including bones/armatures and their
   descendants); disable it to include them anyway.
 - Rigid meshes are linked to the node they follow. Meshes with a Skin modifier export as **flexi** (one

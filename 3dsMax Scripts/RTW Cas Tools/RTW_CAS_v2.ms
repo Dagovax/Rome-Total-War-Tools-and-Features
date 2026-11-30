@@ -31,6 +31,7 @@
              the script no longer leaves a second copy of the tool in the Utilities panel
     v2.05 -- the panel sections (Settings, Skeleton, Bone Flags, Import, Export, Animations, Debug) are collapsible
              rollouts: collapsed when Max starts, then they keep the state you give them while Max runs
+    v2.06 -- after every import the links between the bones are shown (Display Links), as in the old CAS script
 
     Import / export of Rome: Total War CAS models (rigid, flexi and weighted skinned meshes) and animations
     (scene CAS and the packed format the game uses for units).
@@ -40,6 +41,8 @@
 
     Scene conventions
       - Nodes (bones) are helpers (Dummy / Point), Max bones or biped parts linked under the root node.
+        After every import (model, animation, sequence) the bones show their links (Display Links) to their
+        parent bone, including the root (first CAS bone), so the skeleton is visible. Display only.
         The root is "Scene Root" for the RTW axis mapping and "Armature" for Collada (as in v1); export and
         animation import pick the mapping from the root name. The game file always calls it "Scene Root".
         The Axis mapping defaults to Collada ("Armature"); it is used for model import and scenes without a root.
@@ -1563,12 +1566,31 @@ fn RexCas_DoExportAnimSequence dir entries packed noTrans skipHidden xml:undefin
     "Exported a sequence of " + n as string + " animations to " + dir + ":" + res + xmlNote + problems
 )
 
+-- Shows the skeleton as linked bones after an import: Display Links on every bone below the root (the first CAS
+-- bone, "Scene Root" / "Armature"), so Max draws the links between the bones, including those to the root. Display only. Helpers with Bone On (set by the
+-- v2.06 test builds) get it turned off again; it made no links show and could stretch their parents.
+fn RexCas_ShowLinks =
+(
+    local root = RexCas_FindRoot()
+    if root == undefined do return ok
+    local nodes = RexCas_CollectNodes root
+    for i = 2 to nodes.count where isValidNode nodes[i] do
+    (
+        local b = nodes[i]
+        b.showLinksOnly = false
+        b.showLinks = b.parent != undefined
+        if isKindOf b Helper and b.boneEnable do b.setBoneEnable false 0
+    )
+    ok
+)
+
 -- Public entry points. The work runs with scene redraw off (modifier panel switches, Edit_Normals and skinning
 -- would otherwise redraw the viewports at every stage); the scene is redrawn once when done, also on errors.
 fn RexCas_ImportModel fpath importAnim:false keepNormals:true =
 (
     local s
     try (s = with redraw off (RexCas_DoImportModel fpath importAnim keepNormals)) catch (completeRedraw(); throw())
+    try (RexCas_ShowLinks()) catch ()
     completeRedraw()
     s
 )
@@ -1577,6 +1599,7 @@ fn RexCas_ImportAnim fpath startF:0 place:#replace syncPos:false tcb:false =
 (
     local s
     try (s = with redraw off (RexCas_DoImportAnim fpath startF place syncPos tcb)) catch (completeRedraw(); throw())
+    try (RexCas_ShowLinks()) catch ()
     completeRedraw()
     RexCas_ExpSeqLast = undefined
     s
@@ -1588,6 +1611,7 @@ fn RexCas_ImportAnimSequence files startF:0 place:#replace syncPos:true tcb:fals
     local s
     try (s = with redraw off (RexCas_DoImportAnimSequence files startF place syncPos tcb))
     catch (RexCas_ProgressPart 0.0 100.0 ""; completeRedraw(); throw())
+    try (RexCas_ShowLinks()) catch ()
     completeRedraw()
     s
 )
@@ -2037,186 +2061,67 @@ rollout RexCasPickBone "Select a bone from the list" width:200
     on btnOk pressed do (RexCas_PickResult = ddBone.selection; destroyDialog RexCasPickBone)
 )
 
-utility RexCasTools "RTW Cas Tools"
+-- Panel state kept while Max runs (script reloads, the tool closing when import switches the command panel):
+-- RexCas_UIState holds the options by number, RexCas_Sections which sections are expanded (all collapsed at first).
+fn RexCas_UIGet i def =
 (
-    group "Info:"
-    (
-        label titleLabel1 "RTWCas"
-        label titleLabel2 "v" forecolor:(color 0 20 80)
-        label empt " "
-        label titleLabel3 "Use this tool to import" color:(color 0 180 50)
-        label titleLabel4 "or export .CAS files." color:(color 0 180 50)
-        hyperlink author "by Sirrianus Dagovax" align:#center address:"mailto:dagovax@gmail.com" color:(color 0 0 170) hoverColor:(color 170 0 0)
-    )
-    group "Settings"
-    (
-        label lblAxis "Axis mapping (root):" width:130
-        dropdownlist ddAxis "" items:#("Scene Root (RTW)", "Armature (Collada)") selection:(RexCas_Axis + 1) width:130 align:#center tooltip:"Used when importing a model. Export and animation import follow the root in the scene: 'Armature' = Collada, 'Scene Root' = RTW."
-        spinner spScale "Units / m:" range:[0.001, 100000, RexCas_Scale] type:#float width:75 align:#center tooltip:"Max units per game metre. CAS files store metres: 1 = 1 Max unit per metre (a soldier is about 1.8 units tall), 100 = centimetres. Import multiplies by it, export divides by it, so use the same value both ways."
-    )
-    group "Skeleton"
-    (
-        label clingLabel1 "Click on the 'Grasp' button"
-        label clingLabel2 "to copy current model's"
-        label clingLabel3 "bone positions into memory"
-        groupBox clingLine1 width:130 height:2
-        button btnGrasp "Grasp" width:100 tooltip:"Remember the base pose of the skeleton (load the model without animation first). You can then switch to another scene."
-        button btnRelease "Release" width:100 tooltip:"Store the grasped base pose on the bones of this scene (by name, else by order). Animation import and export use it."
-        groupBox clingLine2 width:130 height:2
-        button btnResetBone "Reset Bone" width:100 tooltip:"Move the selected bones back to their base pose position at the current frame."
-        button btnResetAll "Reset All" width:100 tooltip:"Move every bone back to its base pose position at the current frame."
-    )
-    group "Bone Flags"
-    (
-        label bsclingLabel1 "Functions below only"
-        label bsclingLabel2 "work on currently"
-        label bsclingLabel3 "selected bones"
-        button btnForce "Force Transform" width:100 tooltip:"For animation export: always write translation keys for the selected bones."
-        button btnSkip "Skip Transform" width:100 tooltip:"For animation export: never write translation keys for the selected bones."
-        button btnAuto "Reset" width:100 tooltip:"Remove the export flag: translation keys are only written when the bone moves."
-    )
-    group "Import"
-    (
-        label lblImpModel " === MESHES ===" height:15 align:#center
-        checkbox cbModelAnim "Import anim keys" width:130 height:15 checked:false tooltip:"Also import the keys stored in the model file (unit models carry a stand animation). Sets the scene to 20 FPS, the game's animation rate."
-        button btnImportModel "Import CAS" width:130 height:30 tooltip:"Import a .CAS model (rigid and skinned meshes, skeleton)."
-        label lblImpAnim " === ANIMATIONS ===" height:15 align:#center
-        radiobuttons rbRot labels:#("Euler XYZ", "TCB Rotation") width:140 height:30 tooltip:"Rotation controller of the bones when the animation replaces the existing keys. Euler XYZ is the most useful in the Curve Editor."
-        dropdownlist ddPlace "" items:#("Replace keys", "Insert at start", "Append at end") width:130 align:#center tooltip:"Replace: delete the keys and start at 'At frame'. Insert: shift the existing keys and put the animation in front. Append: add it after the last key."
-        spinner spStart "At frame:" type:#integer range:[-100000, 100000, 0] width:75 align:#center scale:1 tooltip:"Replace: the frame the animation starts at."
-        checkbox cbSyncPos "Sync Pos" width:130 height:15 enabled:false tooltip:"Insert / append (and between the files of a sequence): move the skeleton horizontally so the joined animations do not jump."
-        checkbox cbAnimSeq "Import sequence" width:130 height:15 tooltip:"Pick several .CAS animations, put them in order and import them back to back: each one starts on the frame after the previous one ends. Sync Pos also joins the files to each other."
-        checkbox cbImpXml "From .xml file" width:120 height:15 offset:[10, 0] enabled:false tooltip:"Import sequence: pick a sequence .xml (written by 'Export sequence') and import its animations in its order, without the sequence dialog. A file that moved is also looked for next to the xml."
-        button btnImportAnim "Import Animation" width:130 height:30 offset:[0, 5] tooltip:"Import a .CAS animation. Scene CAS animations are matched by node name; packed (game) animations are applied to the scene skeleton. Sets the scene to 20 FPS, the rate the game plays animations at."
-    )
-    group "Export"
-    (
-        checkbox cbAuthor "Author:" width:70 height:15 checked:RexCas_AuthorOn across:2 tooltip:"Write an AUTHOR line with the picked name into the info block of every exported model and animation. Kept between Max sessions."
-        button btnAuthors "Edit..." width:50 height:18 align:#right offset:[0, -1] tooltip:"Add, remove, rename or reorder the author names of the list. Kept between Max sessions."
-        dropdownlist ddAuthor "" items:RexCas_Authors width:130 align:#center enabled:RexCas_AuthorOn tooltip:"The name written as AUTHOR into exported files."
-        label lblExpModel " === MESHES ===" height:15 align:#center
-        label lblSkin "Skinned meshes as:" width:130
-        radiobuttons rbSkin "" labels:#("As imported", "Flexi (vanilla)", "Weighted (REX)") columns:1 width:130 tooltip:"Flexi: 1 bone per vertex, works in vanilla RTW. Weighted: a bone blended with its parent, REX only. As imported: weighted if the mesh was imported as weighted, else flexi."
-        checkbox cbSelOnly "Selected meshes only" width:130 height:15
-        checkbox cbSkipHidden "Ignore Hidden / Frozen" width:130 height:15 checked:true tooltip:"Applies to model and animation export: skip hidden / frozen meshes, bones and armatures, including their descendants. Turn off to export them too."
-        checkbox cbAutoSmooth "Auto Smooth" width:130 height:15 tooltip:"Recompute smoothing groups by face angle before export, like the old Smooth modifier's Auto Smooth button. Only applied to the temporary export copy: the scene mesh itself is never touched."
-        spinner spSmoothAngle "Angle:" type:#float range:[0.0, 180.0, 45.0] width:75 align:#center enabled:false tooltip:"Faces within this angle of each other (in degrees) are smoothed together; a bigger angle smooths over sharper edges."
-        checkbox cbAnimModel "Animated (all frames)" width:130 height:15 tooltip:"Write every frame of the animation range (animated buildings / engines). Off: the first frame is the bind pose."
-        checkbox cbLods "Export LODs" width:130 height:15 tooltip:"Also write reduced copies of the model next to it: name_lod0.cas (full) and name_lod1..3.cas. The scene is not changed: the meshes are reduced while exporting, keeping uv seams, hard edges, material borders, open edges and skin weights."
-        spinner spLod1 "LOD1 pct:" type:#integer range:[0, 99, 80] width:75 align:#center enabled:false tooltip:"Vertices kept in LOD1, in percent of LOD0. 0 = no LOD1."
-        spinner spLod2 "LOD2 pct:" type:#integer range:[0, 99, 50] width:75 align:#center enabled:false tooltip:"Vertices kept in LOD2, in percent of LOD0. 0 = no LOD2."
-        spinner spLod3 "LOD3 pct:" type:#integer range:[0, 99, 10] width:75 align:#center enabled:false tooltip:"Vertices kept in LOD3, in percent of LOD0. 0 = no LOD3."
-        spinner spLodMin "Min. verts:" type:#integer range:[0, 100000, 50] width:75 align:#center enabled:false tooltip:"No mesh is reduced below this many vertices; smaller meshes are kept as they are."
-        button btnExportModel "Export CAS" width:130 height:30 tooltip:"Export the scene as a .CAS model."
-        label lblExpAnim " === ANIMATIONS ===" height:15 align:#center
-        spinner spExpStart "Start Frame:" type:#integer range:[-100000, 100000, 0] width:75 align:#center scale:1 tooltip:"First frame of the animation to export."
-        spinner spExpEnd "End Frame:" type:#integer range:[-100000, 100000, 100] width:75 align:#center scale:1 tooltip:"Last frame of the animation to export."
-        button btnSyncRange "Sync" width:30 height:40 offset:[57, -43] tooltip:"Sync the spinners with the animation range of the scene. Done automatically when the range changes or another scene is opened."
-        dropdownlist ddAnimFmt "" items:#("Format: Auto", "Unit (packed)", "Engine (scene CAS)") width:130 align:#center tooltip:"Auto: unit (packed) for skinned units / v1 skeletons or after importing a packed animation, else engine. Unit: the bone-order format of soldiers and mounts (pack.dat). Engine: named nodes, loaded as a loose file (siege engines, animated buildings)."
-        checkbox cbNoTrans "Force no translations" width:130 height:15 checked:false tooltip:"No translation keys for any bone below the top level (the top-level bone keeps moving the skeleton). Overrides the bone flags."
-        checkbox cbExpSeq "Export sequence" width:130 height:15 tooltip:"Export several animations at once: pick the output folder, then give every file its name and first / last frame (+ adds a file, - removes one). 'Chain the frames' starts each file on the frame after the previous one ends."
-        checkbox cbExpXml "Write sequence .xml" width:120 height:15 offset:[10, 0] enabled:false tooltip:"Export sequence: also write a sequence .xml next to the files (named in the sequence dialog), listing their full paths and first / last frames in order. 'Import sequence' + 'From .xml file' imports it again."
-        button btnExportAnim "Export Animation" width:130 height:30 tooltip:"Export a .CAS animation in the chosen format, one key per Max frame. The game plays unit (packed) animations at 20 frames per second."
-    )
-    group "Animations"
-    (
-        checkbox cbCurFrame "Current frame only" width:130 height:15 checked:true tooltip:"On: paste the pose at the current frame without setting keys. Off: paste as keys (animate on)."
-        button btnCopyFrame "Copy Frame" width:130 height:30 tooltip:"Copy the pose of every bone at the current frame into memory. Can be pasted into other scenes too."
-        button btnPasteFrame "Paste Frame" width:130 height:30 tooltip:"Paste the copied pose at the current frame (matched by bone name, else by order)."
-        button btnSyncBone "Sync Bone" width:130 height:30 tooltip:"Sync a bone to the selected object: every frame of the animation range is keyed on the object's world position and rotation."
-        button btnDeparent "Deparent Bones" width:130 height:30 tooltip:"Link every bone straight to the root, keeping its world animation. Useful for animated buildings (no bone hierarchy there)."
-    )
-    group "Debug"
-    (
-        button btnDump "Dump CAS" width:130 height:30 tooltip:"Print the contents of a CAS file to the MAXScript Listener."
-    )
+    local st = RexCas_UIState
+    if st != undefined and st.count >= i and st[i] != undefined and classOf st[i] == classOf def then st[i] else def
+)
+fn RexCas_UISet i v = (if RexCas_UIState == undefined do RexCas_UIState = #(); RexCas_UIState[i] = v)
+fn RexCas_SectionOpen i = RexCas_Sections != undefined and RexCas_Sections.count >= i and RexCas_Sections[i] == true
+fn RexCas_SetSection i st = (if RexCas_Sections == undefined do RexCas_Sections = #(); RexCas_Sections[i] = st)
 
-    fn updatePlace =
-    (
-        spStart.enabled = ddPlace.selection == 1
-        cbSyncPos.enabled = ddPlace.selection != 1 or cbAnimSeq.checked
-        cbImpXml.enabled = cbAnimSeq.checked
-        cbExpXml.enabled = cbExpSeq.checked
-    )
-    fn updateLods =
-    (
-        local en = cbLods.checked
-        spLod1.enabled = en; spLod2.enabled = en; spLod3.enabled = en; spLodMin.enabled = en
-    )
-    fn syncRange =
-    (
-        spExpStart.value = animationRange.start.frame as integer
-        spExpEnd.value = animationRange.end.frame as integer
-    )
+-- small tools: the message box only appears for errors, results go to the Listener
+fn RexCas_Report s = if s != undefined do format "%: %\n" RexCas_ToolName s
 
-    -- the author list after a change of the names: the picked name stays picked (else the first name)
-    fn updateAuthors =
-    (
-        local i = findItem RexCas_Authors RexCas_Author
-        if i == 0 and RexCas_Authors.count > 0 do i = 1
-        RexCas_Author = if i > 0 then RexCas_Authors[i] else ""
-        ddAuthor.items = RexCas_Authors
-        ddAuthor.selection = i
-        ddAuthor.enabled = cbAuthor.checked
-        setINISetting RexCas_Ini "Export" "Author" RexCas_Author
-    )
-    fn editAuthors =
-    (
-        local names = ""
-        for n in RexCas_Authors do names += n + "\n"
-        local hint = "The names to pick as Author in the Export panel. The picked name is written as the AUTHOR line of every exported .cas file. Empty rows are left out."
-        local res = try ((RexCas_New "FileDialogs").EditNames "Author names" hint names (windows.getMAXHWND())) catch (RexCas_Error(); "")
-        if res != "" do
-        (
-            local old = findItem RexCas_Authors RexCas_Author
-            local oldCount = RexCas_Authors.count
-            local lines = filterString res "\r\n"
-            RexCas_Authors = for i = 2 to lines.count collect lines[i]
-            -- renamed: same number of names and the picked one gone, so the name on its row is picked
-            if findItem RexCas_Authors RexCas_Author == 0 and old > 0 and RexCas_Authors.count == oldCount do RexCas_Author = RexCas_Authors[old]
-            RexCas_SaveAuthors()
-            updateAuthors()
-        )
-    )
+-- The sections of the tool: one rollout each, added under the utility rolled up (see RexCas_Rollouts).
+rollout RexCasRoSettings "Settings"
+(
+    label lblAxis "Axis mapping (root):" width:130
+    dropdownlist ddAxis "" items:#("Scene Root (RTW)", "Armature (Collada)") selection:(RexCas_Axis + 1) width:130 align:#center tooltip:"Used when importing a model. Export and animation import follow the root in the scene: 'Armature' = Collada, 'Scene Root' = RTW."
+    spinner spScale "Units / m:" range:[0.001, 100000, RexCas_Scale] type:#float width:75 align:#center tooltip:"Max units per game metre. CAS files store metres: 1 = 1 Max unit per metre (a soldier is about 1.8 units tall), 100 = centimetres. Import multiplies by it, export divides by it, so use the same value both ways."
 
-    on RexCasTools open do
+    on RexCasRoSettings open do
     (
-        RexCasTools.title = RexCas_ToolName
-        updateAuthors()
-        titleLabel2.text = "v" + RexCas_VersionText
         if RexCas_FindRoot() != undefined do RexCas_Axis = RexCas_SceneAxis()
         ddAxis.selection = RexCas_Axis + 1
         spScale.value = RexCas_Scale
-        local st = RexCas_UIState
-        if st != undefined and st.count >= 13 do
-        (
-            cbModelAnim.checked = st[1]; rbSkin.state = st[2]; cbSelOnly.checked = st[3]; cbSkipHidden.checked = st[4]
-            cbAnimModel.checked = st[5]; spStart.value = st[6]; rbRot.state = st[7]; ddPlace.selection = st[8]
-            cbSyncPos.checked = st[9]; cbNoTrans.checked = st[10]; cbCurFrame.checked = st[11]
-            ddAnimFmt.selection = st[13]
-        )
-        if st != undefined and st.count >= 18 do
-        (
-            cbLods.checked = st[14]; spLod1.value = st[15]; spLod2.value = st[16]; spLod3.value = st[17]
-            spLodMin.value = st[18]
-        )
-        if st != undefined and st.count >= 19 do cbAnimSeq.checked = st[19]
-        if st != undefined and st.count >= 20 do cbExpSeq.checked = st[20]
-        if st != undefined and st.count >= 22 do (cbImpXml.checked = st[21]; cbExpXml.checked = st[22])
-        if st != undefined and st.count >= 24 do (cbAutoSmooth.checked = st[23]; spSmoothAngle.value = st[24])
-        updatePlace()
-        updateLods()
-        syncRange()
-        RexCas_RangeCallbacks true
     )
-    on RexCasTools close do
-    (
-        RexCas_RangeCallbacks false
-        RexCas_UIState = #(cbModelAnim.checked, rbSkin.state, cbSelOnly.checked, cbSkipHidden.checked, cbAnimModel.checked, spStart.value,
-            rbRot.state, ddPlace.selection, cbSyncPos.checked, cbNoTrans.checked, cbCurFrame.checked, [spExpStart.value, spExpEnd.value], ddAnimFmt.selection,
-            cbLods.checked, spLod1.value, spLod2.value, spLod3.value, spLodMin.value, cbAnimSeq.checked, cbExpSeq.checked,
-            cbImpXml.checked, cbExpXml.checked, cbAutoSmooth.checked, spSmoothAngle.value)
-    )
+    on RexCasRoSettings rolledUp st do RexCas_SetSection 1 st
+    on ddAxis selected i do (RexCas_Axis = i - 1; RexCas_AxisChosen = true)
+    on spScale changed v do RexCas_Scale = v
+)
+
+rollout RexCasRoSkeleton "Skeleton"
+(
+    label clingLabel1 "Click on the 'Grasp' button"
+    label clingLabel2 "to copy current model's"
+    label clingLabel3 "bone positions into memory"
+    groupBox clingLine1 width:130 height:2
+    button btnGrasp "Grasp" width:100 tooltip:"Remember the base pose of the skeleton (load the model without animation first). You can then switch to another scene."
+    button btnRelease "Release" width:100 tooltip:"Store the grasped base pose on the bones of this scene (by name, else by order). Animation import and export use it."
+    groupBox clingLine2 width:130 height:2
+    button btnResetBone "Reset Bone" width:100 tooltip:"Move the selected bones back to their base pose position at the current frame."
+    button btnResetAll "Reset All" width:100 tooltip:"Move every bone back to its base pose position at the current frame."
+
+    on RexCasRoSkeleton rolledUp st do RexCas_SetSection 2 st
+    on btnGrasp pressed do if not RexCas_Busy do try (RexCas_Report (RexCas_Grasp())) catch (RexCas_Error())
+    on btnRelease pressed do if not RexCas_Busy do try (RexCas_Report (RexCas_Release())) catch (RexCas_Error())
+    on btnResetBone pressed do if not RexCas_Busy do
+        try (RexCas_Report ("Reset " + (RexCas_ResetBones (selection as array)) as string + " bones to the base pose.")) catch (RexCas_Error())
+    on btnResetAll pressed do if not RexCas_Busy do
+        try (RexCas_Report ("Reset " + (RexCas_ResetBones (RexCas_SceneBones())) as string + " bones to the base pose.")) catch (RexCas_Error())
+)
+
+rollout RexCasRoFlags "Bone Flags"
+(
+    label bsclingLabel1 "Functions below only"
+    label bsclingLabel2 "work on currently"
+    label bsclingLabel3 "selected bones"
+    button btnForce "Force Transform" width:100 tooltip:"For animation export: always write translation keys for the selected bones."
+    button btnSkip "Skip Transform" width:100 tooltip:"For animation export: never write translation keys for the selected bones."
+    button btnAuto "Reset" width:100 tooltip:"Remove the export flag: translation keys are only written when the bone moves."
 
     fn setFlag force skip =
     (
@@ -2227,63 +2132,53 @@ utility RexCasTools "RTW Cas Tools"
         )
     )
 
-    on ddAxis selected i do (RexCas_Axis = i - 1; RexCas_AxisChosen = true)
-    on spScale changed v do RexCas_Scale = v
-    on ddPlace selected i do updatePlace()
-    on cbAnimSeq changed v do updatePlace()
-    on cbExpSeq changed v do updatePlace()
-    on cbLods changed v do updateLods()
-    on cbAutoSmooth changed v do spSmoothAngle.enabled = v
-    on cbAuthor changed v do
-    (
-        ddAuthor.enabled = v
-        RexCas_AuthorOn = v
-        setINISetting RexCas_Ini "Export" "AuthorOn" (if v then "1" else "0")
-        -- nothing to pick yet: ask the names first
-        if v and RexCas_Authors.count == 0 do editAuthors()
-    )
-    on btnAuthors pressed do editAuthors()
-    on ddAuthor selected i do
-    (
-        RexCas_Author = RexCas_Authors[i]
-        setINISetting RexCas_Ini "Export" "Author" RexCas_Author
-    )
-    on btnSyncRange pressed do syncRange()
+    on RexCasRoFlags rolledUp st do RexCas_SetSection 3 st
     on btnForce pressed do setFlag true false
     on btnSkip pressed do setFlag false true
     on btnAuto pressed do setFlag false false
+)
 
-    -- small tools: the message box only appears for errors, results go to the Listener
-    fn report s = if s != undefined do format "%: %\n" RexCas_ToolName s
-    on btnGrasp pressed do if not RexCas_Busy do try (report (RexCas_Grasp())) catch (RexCas_Error())
-    on btnRelease pressed do if not RexCas_Busy do try (report (RexCas_Release())) catch (RexCas_Error())
-    on btnResetBone pressed do if not RexCas_Busy do
-        try (report ("Reset " + (RexCas_ResetBones (selection as array)) as string + " bones to the base pose.")) catch (RexCas_Error())
-    on btnResetAll pressed do if not RexCas_Busy do
-        try (report ("Reset " + (RexCas_ResetBones (RexCas_SceneBones())) as string + " bones to the base pose.")) catch (RexCas_Error())
-    on btnCopyFrame pressed do if not RexCas_Busy do try (report (RexCas_CopyFrame())) catch (RexCas_Error())
-    on btnPasteFrame pressed do if not RexCas_Busy do try (report (RexCas_PasteFrame (not cbCurFrame.checked))) catch (RexCas_Error())
-    on btnSyncBone pressed do if not RexCas_Busy do
+rollout RexCasRoImport "Import"
+(
+    label lblImpModel " === MESHES ===" height:15 align:#center
+    checkbox cbModelAnim "Import anim keys" width:130 height:15 checked:false tooltip:"Also import the keys stored in the model file (unit models carry a stand animation). Sets the scene to 20 FPS, the game's animation rate."
+    button btnImportModel "Import CAS" width:130 height:30 tooltip:"Import a .CAS model (rigid and skinned meshes, skeleton)."
+    label lblImpAnim " === ANIMATIONS ===" height:15 align:#center
+    radiobuttons rbRot labels:#("Euler XYZ", "TCB Rotation") width:140 height:30 tooltip:"Rotation controller of the bones when the animation replaces the existing keys. Euler XYZ is the most useful in the Curve Editor."
+    dropdownlist ddPlace "" items:#("Replace keys", "Insert at start", "Append at end") width:130 align:#center tooltip:"Replace: delete the keys and start at 'At frame'. Insert: shift the existing keys and put the animation in front. Append: add it after the last key."
+    spinner spStart "At frame:" type:#integer range:[-100000, 100000, 0] width:75 align:#center scale:1 tooltip:"Replace: the frame the animation starts at."
+    checkbox cbSyncPos "Sync Pos" width:130 height:15 enabled:false tooltip:"Insert / append (and between the files of a sequence): move the skeleton horizontally so the joined animations do not jump."
+    checkbox cbAnimSeq "Import sequence" width:130 height:15 tooltip:"Pick several .CAS animations, put them in order and import them back to back: each one starts on the frame after the previous one ends. Sync Pos also joins the files to each other."
+    checkbox cbImpXml "From .xml file" width:120 height:15 offset:[10, 0] enabled:false tooltip:"Import sequence: pick a sequence .xml (written by 'Export sequence') and import its animations in its order, without the sequence dialog. A file that moved is also looked for next to the xml."
+    button btnImportAnim "Import Animation" width:130 height:30 offset:[0, 5] tooltip:"Import a .CAS animation. Scene CAS animations are matched by node name; packed (game) animations are applied to the scene skeleton. Sets the scene to 20 FPS, the rate the game plays animations at."
+
+    fn updatePlace =
     (
-        if selection.count != 1 then messageBox "Select the one object whose animation the bone should follow." title:RexCas_ToolName
-        else
-        (
-            local obj = selection[1]
-            local bns = for b in RexCas_SceneBones() where b != obj collect b
-            if bns.count == 0 then messageBox "There are no bones in this scene." title:RexCas_ToolName
-            else
-            (
-                RexCas_PickNames = for b in bns collect b.name
-                RexCas_PickResult = undefined
-                createDialog RexCasPickBone modal:true
-                if RexCas_PickResult != undefined do
-                    try (report (RexCas_SyncBone bns[RexCas_PickResult] obj)) catch (RexCas_Error())
-            )
-        )
+        spStart.enabled = ddPlace.selection == 1
+        cbSyncPos.enabled = ddPlace.selection != 1 or cbAnimSeq.checked
+        cbImpXml.enabled = cbAnimSeq.checked
     )
-    on btnDeparent pressed do if not RexCas_Busy do
-        if queryBox "Link every bone straight to the root, keeping its world animation over the animation range?" title:RexCas_ToolName do
-            try (report (RexCas_FlattenBones())) catch (RexCas_Error())
+
+    on RexCasRoImport open do
+    (
+        cbModelAnim.checked = RexCas_UIGet 1 cbModelAnim.checked
+        spStart.value = RexCas_UIGet 6 spStart.value
+        rbRot.state = RexCas_UIGet 7 rbRot.state
+        ddPlace.selection = RexCas_UIGet 8 ddPlace.selection
+        cbSyncPos.checked = RexCas_UIGet 9 cbSyncPos.checked
+        cbAnimSeq.checked = RexCas_UIGet 19 cbAnimSeq.checked
+        cbImpXml.checked = RexCas_UIGet 21 cbImpXml.checked
+        updatePlace()
+    )
+    on RexCasRoImport close do
+    (
+        RexCas_UISet 1 cbModelAnim.checked; RexCas_UISet 6 spStart.value; RexCas_UISet 7 rbRot.state
+        RexCas_UISet 8 ddPlace.selection; RexCas_UISet 9 cbSyncPos.checked; RexCas_UISet 19 cbAnimSeq.checked
+        RexCas_UISet 21 cbImpXml.checked
+    )
+    on RexCasRoImport rolledUp st do RexCas_SetSection 4 st
+    on ddPlace selected i do updatePlace()
+    on cbAnimSeq changed v do updatePlace()
 
     -- every handler reads its options before starting: the panel may change while the job runs
     on btnImportModel pressed do if not RexCas_Busy do
@@ -2297,29 +2192,6 @@ utility RexCasTools "RTW Cas Tools"
             RexCas_Busy = true
             RexCas_ProgressBegin ("Importing " + filenameFromPath f)
             try (s = RexCas_ImportModel f importAnim:anim) catch (err = (getCurrentException()) as string)
-            RexCas_Finish s err quiet:true
-        )
-    )
-    on btnExportModel pressed do if not RexCas_Busy do
-    (
-        local f = if cbLods.checked then RexCas_SaveDialog "Export CAS model LODs (base name)" "ModelDir" overwritePrompt:false else RexCas_SaveDialog "Export CAS model" "ModelDir"
-        if f != undefined and cbLods.checked and not (RexCas_ConfirmLodFiles f #(spLod1.value, spLod2.value, spLod3.value)) do f = undefined
-        if f != undefined do
-        (
-            local mode = #(#asImported, #flexi, #weighted)[rbSkin.state]
-            local sel = cbSelOnly.checked
-            local allF = cbAnimModel.checked
-            local skip = cbSkipHidden.checked
-            local autoSm = cbAutoSmooth.checked
-            local autoSmAngle = spSmoothAngle.value
-            local lods = if cbLods.checked then
-                #(spLod1.value as string + " " + spLod2.value as string + " " + spLod3.value as string, spLodMin.value)
-                else undefined
-            local s = undefined
-            local err = undefined
-            RexCas_Busy = true
-            RexCas_ProgressBegin ("Exporting " + filenameFromPath f)
-            try (s = RexCas_ExportModel f skinMode:mode selectedOnly:sel allFrames:allF skipHidden:skip lods:lods autoSmooth:autoSm autoSmoothAngle:autoSmAngle) catch (err = (getCurrentException()) as string)
             RexCas_Finish s err quiet:true
         )
     )
@@ -2373,6 +2245,155 @@ utility RexCasTools "RTW Cas Tools"
             )
         )
     )
+)
+
+rollout RexCasRoExport "Export"
+(
+    checkbox cbAuthor "Author:" width:70 height:15 checked:RexCas_AuthorOn across:2 tooltip:"Write an AUTHOR line with the picked name into the info block of every exported model and animation. Kept between Max sessions."
+    button btnAuthors "Edit..." width:50 height:18 align:#right offset:[0, -1] tooltip:"Add, remove, rename or reorder the author names of the list. Kept between Max sessions."
+    dropdownlist ddAuthor "" items:RexCas_Authors width:130 align:#center enabled:RexCas_AuthorOn tooltip:"The name written as AUTHOR into exported files."
+    label lblExpModel " === MESHES ===" height:15 align:#center
+    label lblSkin "Skinned meshes as:" width:130
+    radiobuttons rbSkin "" labels:#("As imported", "Flexi (vanilla)", "Weighted (REX)") columns:1 width:130 tooltip:"Flexi: 1 bone per vertex, works in vanilla RTW. Weighted: a bone blended with its parent, REX only. As imported: weighted if the mesh was imported as weighted, else flexi."
+    checkbox cbSelOnly "Selected meshes only" width:130 height:15
+    checkbox cbSkipHidden "Ignore Hidden / Frozen" width:130 height:15 checked:true tooltip:"Applies to model and animation export: skip hidden / frozen meshes, bones and armatures, including their descendants. Turn off to export them too."
+    checkbox cbAutoSmooth "Auto Smooth" width:130 height:15 tooltip:"Recompute smoothing groups by face angle before export, like the old Smooth modifier's Auto Smooth button. Only applied to the temporary export copy: the scene mesh itself is never touched."
+    spinner spSmoothAngle "Angle:" type:#float range:[0.0, 180.0, 45.0] width:75 align:#center enabled:false tooltip:"Faces within this angle of each other (in degrees) are smoothed together; a bigger angle smooths over sharper edges."
+    checkbox cbAnimModel "Animated (all frames)" width:130 height:15 tooltip:"Write every frame of the animation range (animated buildings / engines). Off: the first frame is the bind pose."
+    checkbox cbLods "Export LODs" width:130 height:15 tooltip:"Also write reduced copies of the model next to it: name_lod0.cas (full) and name_lod1..3.cas. The scene is not changed: the meshes are reduced while exporting, keeping uv seams, hard edges, material borders, open edges and skin weights."
+    spinner spLod1 "LOD1 pct:" type:#integer range:[0, 99, 80] width:75 align:#center enabled:false tooltip:"Vertices kept in LOD1, in percent of LOD0. 0 = no LOD1."
+    spinner spLod2 "LOD2 pct:" type:#integer range:[0, 99, 50] width:75 align:#center enabled:false tooltip:"Vertices kept in LOD2, in percent of LOD0. 0 = no LOD2."
+    spinner spLod3 "LOD3 pct:" type:#integer range:[0, 99, 10] width:75 align:#center enabled:false tooltip:"Vertices kept in LOD3, in percent of LOD0. 0 = no LOD3."
+    spinner spLodMin "Min. verts:" type:#integer range:[0, 100000, 50] width:75 align:#center enabled:false tooltip:"No mesh is reduced below this many vertices; smaller meshes are kept as they are."
+    button btnExportModel "Export CAS" width:130 height:30 tooltip:"Export the scene as a .CAS model."
+    label lblExpAnim " === ANIMATIONS ===" height:15 align:#center
+    spinner spExpStart "Start Frame:" type:#integer range:[-100000, 100000, 0] width:75 align:#center scale:1 tooltip:"First frame of the animation to export."
+    spinner spExpEnd "End Frame:" type:#integer range:[-100000, 100000, 100] width:75 align:#center scale:1 tooltip:"Last frame of the animation to export."
+    button btnSyncRange "Sync" width:30 height:40 offset:[57, -43] tooltip:"Sync the spinners with the animation range of the scene. Done automatically when the range changes or another scene is opened."
+    dropdownlist ddAnimFmt "" items:#("Format: Auto", "Unit (packed)", "Engine (scene CAS)") width:130 align:#center tooltip:"Auto: unit (packed) for skinned units / v1 skeletons or after importing a packed animation, else engine. Unit: the bone-order format of soldiers and mounts (pack.dat). Engine: named nodes, loaded as a loose file (siege engines, animated buildings)."
+    checkbox cbNoTrans "Force no translations" width:130 height:15 checked:false tooltip:"No translation keys for any bone below the top level (the top-level bone keeps moving the skeleton). Overrides the bone flags."
+    checkbox cbExpSeq "Export sequence" width:130 height:15 tooltip:"Export several animations at once: pick the output folder, then give every file its name and first / last frame (+ adds a file, - removes one). 'Chain the frames' starts each file on the frame after the previous one ends."
+    checkbox cbExpXml "Write sequence .xml" width:120 height:15 offset:[10, 0] enabled:false tooltip:"Export sequence: also write a sequence .xml next to the files (named in the sequence dialog), listing their full paths and first / last frames in order. 'Import sequence' + 'From .xml file' imports it again."
+    button btnExportAnim "Export Animation" width:130 height:30 tooltip:"Export a .CAS animation in the chosen format, one key per Max frame. The game plays unit (packed) animations at 20 frames per second."
+
+    fn updateLods =
+    (
+        local en = cbLods.checked
+        spLod1.enabled = en; spLod2.enabled = en; spLod3.enabled = en; spLodMin.enabled = en
+    )
+    fn syncRange =
+    (
+        spExpStart.value = animationRange.start.frame as integer
+        spExpEnd.value = animationRange.end.frame as integer
+    )
+
+    -- the author list after a change of the names: the picked name stays picked (else the first name)
+    fn updateAuthors =
+    (
+        local i = findItem RexCas_Authors RexCas_Author
+        if i == 0 and RexCas_Authors.count > 0 do i = 1
+        RexCas_Author = if i > 0 then RexCas_Authors[i] else ""
+        ddAuthor.items = RexCas_Authors
+        ddAuthor.selection = i
+        ddAuthor.enabled = cbAuthor.checked
+        setINISetting RexCas_Ini "Export" "Author" RexCas_Author
+    )
+    fn editAuthors =
+    (
+        local names = ""
+        for n in RexCas_Authors do names += n + "\n"
+        local hint = "The names to pick as Author in the Export panel. The picked name is written as the AUTHOR line of every exported .cas file. Empty rows are left out."
+        local res = try ((RexCas_New "FileDialogs").EditNames "Author names" hint names (windows.getMAXHWND())) catch (RexCas_Error(); "")
+        if res != "" do
+        (
+            local old = findItem RexCas_Authors RexCas_Author
+            local oldCount = RexCas_Authors.count
+            local lines = filterString res "\r\n"
+            RexCas_Authors = for i = 2 to lines.count collect lines[i]
+            -- renamed: same number of names and the picked one gone, so the name on its row is picked
+            if findItem RexCas_Authors RexCas_Author == 0 and old > 0 and RexCas_Authors.count == oldCount do RexCas_Author = RexCas_Authors[old]
+            RexCas_SaveAuthors()
+            updateAuthors()
+        )
+    )
+
+    on RexCasRoExport open do
+    (
+        updateAuthors()
+        rbSkin.state = RexCas_UIGet 2 rbSkin.state
+        cbSelOnly.checked = RexCas_UIGet 3 cbSelOnly.checked
+        cbSkipHidden.checked = RexCas_UIGet 4 cbSkipHidden.checked
+        cbAnimModel.checked = RexCas_UIGet 5 cbAnimModel.checked
+        cbNoTrans.checked = RexCas_UIGet 10 cbNoTrans.checked
+        ddAnimFmt.selection = RexCas_UIGet 13 ddAnimFmt.selection
+        cbLods.checked = RexCas_UIGet 14 cbLods.checked
+        spLod1.value = RexCas_UIGet 15 spLod1.value
+        spLod2.value = RexCas_UIGet 16 spLod2.value
+        spLod3.value = RexCas_UIGet 17 spLod3.value
+        spLodMin.value = RexCas_UIGet 18 spLodMin.value
+        cbExpSeq.checked = RexCas_UIGet 20 cbExpSeq.checked
+        cbExpXml.checked = RexCas_UIGet 22 cbExpXml.checked
+        cbAutoSmooth.checked = RexCas_UIGet 23 cbAutoSmooth.checked
+        spSmoothAngle.value = RexCas_UIGet 24 spSmoothAngle.value
+        spSmoothAngle.enabled = cbAutoSmooth.checked
+        cbExpXml.enabled = cbExpSeq.checked
+        updateLods()
+        syncRange()
+        RexCas_RangeCallbacks true
+    )
+    on RexCasRoExport close do
+    (
+        RexCas_RangeCallbacks false
+        RexCas_UISet 2 rbSkin.state; RexCas_UISet 3 cbSelOnly.checked; RexCas_UISet 4 cbSkipHidden.checked
+        RexCas_UISet 5 cbAnimModel.checked; RexCas_UISet 10 cbNoTrans.checked; RexCas_UISet 13 ddAnimFmt.selection
+        RexCas_UISet 14 cbLods.checked; RexCas_UISet 15 spLod1.value; RexCas_UISet 16 spLod2.value
+        RexCas_UISet 17 spLod3.value; RexCas_UISet 18 spLodMin.value; RexCas_UISet 20 cbExpSeq.checked
+        RexCas_UISet 22 cbExpXml.checked; RexCas_UISet 23 cbAutoSmooth.checked; RexCas_UISet 24 spSmoothAngle.value
+    )
+    on RexCasRoExport rolledUp st do RexCas_SetSection 5 st
+    on cbExpSeq changed v do cbExpXml.enabled = v
+    on cbLods changed v do updateLods()
+    on cbAutoSmooth changed v do spSmoothAngle.enabled = v
+    on cbAuthor changed v do
+    (
+        ddAuthor.enabled = v
+        RexCas_AuthorOn = v
+        setINISetting RexCas_Ini "Export" "AuthorOn" (if v then "1" else "0")
+        -- nothing to pick yet: ask the names first
+        if v and RexCas_Authors.count == 0 do editAuthors()
+    )
+    on btnAuthors pressed do editAuthors()
+    on ddAuthor selected i do
+    (
+        RexCas_Author = RexCas_Authors[i]
+        setINISetting RexCas_Ini "Export" "Author" RexCas_Author
+    )
+    on btnSyncRange pressed do syncRange()
+
+    -- every handler reads its options before starting: the panel may change while the job runs
+    on btnExportModel pressed do if not RexCas_Busy do
+    (
+        local f = if cbLods.checked then RexCas_SaveDialog "Export CAS model LODs (base name)" "ModelDir" overwritePrompt:false else RexCas_SaveDialog "Export CAS model" "ModelDir"
+        if f != undefined and cbLods.checked and not (RexCas_ConfirmLodFiles f #(spLod1.value, spLod2.value, spLod3.value)) do f = undefined
+        if f != undefined do
+        (
+            local mode = #(#asImported, #flexi, #weighted)[rbSkin.state]
+            local sel = cbSelOnly.checked
+            local allF = cbAnimModel.checked
+            local skip = cbSkipHidden.checked
+            local autoSm = cbAutoSmooth.checked
+            local autoSmAngle = spSmoothAngle.value
+            local lods = if cbLods.checked then
+                #(spLod1.value as string + " " + spLod2.value as string + " " + spLod3.value as string, spLodMin.value)
+                else undefined
+            local s = undefined
+            local err = undefined
+            RexCas_Busy = true
+            RexCas_ProgressBegin ("Exporting " + filenameFromPath f)
+            try (s = RexCas_ExportModel f skinMode:mode selectedOnly:sel allFrames:allF skipHidden:skip lods:lods autoSmooth:autoSm autoSmoothAngle:autoSmAngle) catch (err = (getCurrentException()) as string)
+            RexCas_Finish s err quiet:true
+        )
+    )
     on btnExportAnim pressed do if not RexCas_Busy and RexCas_ConfirmBasePose "export" do
     (
         local noTrans = cbNoTrans.checked
@@ -2389,7 +2410,6 @@ utility RexCasTools "RTW Cas Tools"
                 RexCas_Busy = true
                 RexCas_ProgressBegin ("Exporting a sequence of " + pick[2].count as string + " animations")
                 try (s = RexCas_ExportAnimSequence pick[1] pick[2] packed:packed noTrans:noTrans skipHidden:skip xml:pick[3]) catch (err = (getCurrentException()) as string)
-
             )
             if pick != undefined or err != undefined do RexCas_Finish s err quiet:true
         )
@@ -2407,11 +2427,81 @@ utility RexCasTools "RTW Cas Tools"
             )
         )
     )
+)
+
+rollout RexCasRoAnims "Animations"
+(
+    checkbox cbCurFrame "Current frame only" width:130 height:15 checked:true tooltip:"On: paste the pose at the current frame without setting keys. Off: paste as keys (animate on)."
+    button btnCopyFrame "Copy Frame" width:130 height:30 tooltip:"Copy the pose of every bone at the current frame into memory. Can be pasted into other scenes too."
+    button btnPasteFrame "Paste Frame" width:130 height:30 tooltip:"Paste the copied pose at the current frame (matched by bone name, else by order)."
+    button btnSyncBone "Sync Bone" width:130 height:30 tooltip:"Sync a bone to the selected object: every frame of the animation range is keyed on the object's world position and rotation."
+    button btnDeparent "Deparent Bones" width:130 height:30 tooltip:"Link every bone straight to the root, keeping its world animation. Useful for animated buildings (no bone hierarchy there)."
+
+    on RexCasRoAnims open do cbCurFrame.checked = RexCas_UIGet 11 cbCurFrame.checked
+    on RexCasRoAnims close do RexCas_UISet 11 cbCurFrame.checked
+    on RexCasRoAnims rolledUp st do RexCas_SetSection 6 st
+    on btnCopyFrame pressed do if not RexCas_Busy do try (RexCas_Report (RexCas_CopyFrame())) catch (RexCas_Error())
+    on btnPasteFrame pressed do if not RexCas_Busy do try (RexCas_Report (RexCas_PasteFrame (not cbCurFrame.checked))) catch (RexCas_Error())
+    on btnSyncBone pressed do if not RexCas_Busy do
+    (
+        if selection.count != 1 then messageBox "Select the one object whose animation the bone should follow." title:RexCas_ToolName
+        else
+        (
+            local obj = selection[1]
+            local bns = for b in RexCas_SceneBones() where b != obj collect b
+            if bns.count == 0 then messageBox "There are no bones in this scene." title:RexCas_ToolName
+            else
+            (
+                RexCas_PickNames = for b in bns collect b.name
+                RexCas_PickResult = undefined
+                createDialog RexCasPickBone modal:true
+                if RexCas_PickResult != undefined do
+                    try (RexCas_Report (RexCas_SyncBone bns[RexCas_PickResult] obj)) catch (RexCas_Error())
+            )
+        )
+    )
+    on btnDeparent pressed do if not RexCas_Busy do
+        if queryBox "Link every bone straight to the root, keeping its world animation over the animation range?" title:RexCas_ToolName do
+            try (RexCas_Report (RexCas_FlattenBones())) catch (RexCas_Error())
+)
+
+rollout RexCasRoDebug "Debug"
+(
+    button btnDump "Dump CAS" width:130 height:30 tooltip:"Print the contents of a CAS file to the MAXScript Listener."
+
+    on RexCasRoDebug rolledUp st do RexCas_SetSection 7 st
     on btnDump pressed do
     (
         local f = getOpenFileName caption:"Dump CAS" types:"CAS files (*.cas)|*.cas|All files (*.*)|*.*|"
         if f != undefined do try (format "%\n" (RexCas_Dump f); actionMan.executeAction 0 "40472") catch (RexCas_Error())
     )
+)
+
+-- the sections in panel order; their number is the one passed to RexCas_SetSection
+fn RexCas_Rollouts = #(RexCasRoSettings, RexCasRoSkeleton, RexCasRoFlags, RexCasRoImport, RexCasRoExport, RexCasRoAnims, RexCasRoDebug)
+
+-- The tool: the info header, with the sections added under it while it is open. A section starts collapsed and keeps
+-- the state the user gives it while Max runs.
+utility RexCasTools "RTW Cas Tools"
+(
+    group "Info:"
+    (
+        label titleLabel1 "RTWCas"
+        label titleLabel2 "v" forecolor:(color 0 20 80)
+        label empt " "
+        label titleLabel3 "Use this tool to import" color:(color 0 180 50)
+        label titleLabel4 "or export .CAS files." color:(color 0 180 50)
+        hyperlink author "by Sirrianus Dagovax" align:#center address:"mailto:dagovax@gmail.com" color:(color 0 0 170) hoverColor:(color 170 0 0)
+    )
+
+    on RexCasTools open do
+    (
+        RexCasTools.title = RexCas_ToolName
+        titleLabel2.text = "v" + RexCas_VersionText
+        local ros = RexCas_Rollouts()
+        for i = 1 to ros.count do addRollout ros[i] rolledUp:(not (RexCas_SectionOpen i))
+    )
+    on RexCasTools close do for ro in RexCas_Rollouts() do try (removeRollout ro) catch ()
 )
 
 RexCasTools.title = RexCas_ToolName
