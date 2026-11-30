@@ -1253,6 +1253,7 @@ fn RexCas_Result info ex warnings =
 fn RexCas_DoExportModel fpath skinMode selectedOnly allFrames skipHidden lods:undefined =
 (
     local ex = RexCas_New "MaxExporter"
+    ex.ToolName = RexCas_ToolName
     ex.Begin (RexCas_SceneAxis skipHidden:skipHidden) RexCas_Scale (1.0 / frameRate)
     RexCas_Progress 0 msg:"Nodes"
     local root = RexCas_FindRoot skipHidden:skipHidden
@@ -1326,6 +1327,7 @@ fn RexCas_ScenePacked skipHidden:false =
 fn RexCas_DoExportAnim fpath packed t0 t1 noTrans skipHidden:true =
 (
     local ex = RexCas_New "MaxExporter"
+    ex.ToolName = RexCas_ToolName
     ex.Begin (RexCas_SceneAxis skipHidden:skipHidden) RexCas_Scale (1.0 / frameRate)
     local root = RexCas_FindRoot skipHidden:skipHidden
     local nodes = RexCas_CollectNodes root skipHidden:skipHidden
