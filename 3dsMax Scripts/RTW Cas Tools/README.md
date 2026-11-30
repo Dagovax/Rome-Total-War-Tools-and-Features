@@ -1,0 +1,169 @@
+# RTW Cas Tools
+
+> **`RTW_CAS_v1.ms` is kept in this folder for reference only. It is no longer supported or maintained.**
+> Use **`RTW_CAS_v2.ms`** (+ `RTWCas.dll` / `src\`) for all new work. Everything below describes **v2**.
+
+Import / export tool for Rome: Total War (and REX) `.cas` models and animations, for 3ds Max 2018+.
+By Sirrianus Dagovax (Dagovax Games).
+
+## What's new in v2
+
+v2 is a full rewrite on top of a C# library (`src\*.cs`, compiled to `RTWCas.dll`) instead of v1's pure
+MAXScript `fseek` parsing. It understands the complete CAS chunk layout across versions, instead of only
+the narrow static-mesh case v1 handled. See [`RTW_CAS_v1.ms`'s header](RTW_CAS_v1.ms) for the old tool if
+you need to compare behaviour, but do not use it for real work — it cannot export skeletons/skinned meshes
+at all, and its animation import/export relies on fragile heuristics.
+
+## Installation
+
+Copy this folder's `RTW_CAS_v2.ms`, `RTWCas.dll` and (optionally) `src\` into your
+`3ds Max 2018\scripts\RTWCas\` folder, then run the script (or drag it onto the viewport). The tool appears
+in the **Utilities** panel under the name shown by `RexCas_ToolName` (e.g. "RTW Cas Tools v2.0").
+
+- If `src\*.cs` is present, the library is compiled in memory on load and rebuilt automatically whenever a
+  source file changes (name, size or date) — no build step needed while developing.
+- If `src\` is absent (a copy handed out without sources), the prebuilt `RTWCas.dll` next to the script is
+  loaded instead. Build it with `build_dll.ps1` after changing the sources.
+- If neither is found, the tool throws an error on load and the panel does not open.
+- A DLL can still be decompiled back to readable C# with free tools (ILSpy, dnSpy); shipping only the DLL
+  keeps the source out of the folder, it is **not** obfuscation.
+
+## Scene conventions
+
+- Nodes (bones) are helpers (Dummy / Point), Max bones, or biped parts linked under the root node. The root
+  is named **"Scene Root"** for the RTW axis mapping, or **"Armature"** for the Collada mapping (as in v1).
+  Export and animation import pick the mapping from the root's name; the game file itself always calls the
+  node "Scene Root".
+- **"Ignore Hidden / Frozen"** applies to model and animation export (including bones/armatures and their
+  descendants); disable it to include them anyway.
+- Rigid meshes are linked to the node they follow. Meshes with a Skin modifier export as **flexi** (one
+  bone per vertex, vanilla RTW) or **weighted** (a bone blended with its parent, REX only).
+- Collada / "Armature" scenes: every mesh is linked to the Armature and skinned; rigid meshes get a Skin
+  modifier with one bone at full weight. A mesh skinned fully to one bone round-trips as a rigid mesh.
+- User properties written on import / read on export:
+  - **bones**: `cas_node_index`, `cas_base_pose` (game units), `cas_props`, `ForcePosition` / `SkipPosition`
+    (v1's `InitialPosition` is used as a fallback when `cas_base_pose` is missing)
+  - **root**: `cas_anim_format` (packed / scene) — the animation export format, set by the last import
+  - **meshes**: `cas_mesh_index`, `cas_kind` (rigid / flexi / weighted), `cas_alpha`, `cas_props`, `cas_group`
+- Imported normals are stored as explicit normals; exported normals are the final Max normals (explicit, or
+  derived from smoothing groups).
+- Vertex colours live in the vertex colour channel (map 0), vertex alpha in the alpha channel (map -2). The
+  viewport shows them on meshes that use them (tinted for colour, white-with-alpha for alpha) — toggle via
+  Object Properties > Display Properties > Vertex Channel Display.
+- Alpha meshes (`cas_alpha`) get a copy of their material with the texture alpha as an opacity map so the
+  viewport previews the transparency; this exports back as the same CAS material.
+
+## Features
+
+### Model import
+
+- **Import CAS** — imports a `.cas` model: rigid, flexi and weighted skinned meshes, and the skeleton.
+- **Axis mapping (root)** — "Scene Root (RTW)" or "Armature (Collada)", chosen before import.
+- **Units / m** — Max units per game metre (CAS files store metres); import multiplies positions by this
+  value, export divides by it, so use the same value both ways.
+- **Import anim keys** — also imports the keyframes stored in the model file (unit models carry a stand
+  animation). Sets the scene to 20 FPS, the rate the game plays animations at.
+
+### Model export
+
+- **Export CAS** — exports the scene as a `.cas` model.
+- **Skinned meshes as** — "As imported" / "Flexi (vanilla)" / "Weighted (REX)": flexi is one bone per
+  vertex (works in vanilla RTW); weighted blends a bone with its parent (REX only).
+- **Selected meshes only** — export only the current selection.
+- **Ignore Hidden / Frozen** — skip hidden/frozen meshes, bones and armatures (and their descendants).
+- **Animated (all frames)** — for animated buildings/engines: writes every frame of the animation range
+  into the model file instead of just the bind pose.
+- **Export LODs** — also writes reduced copies next to the full model: `name_lod0.cas` (full) and
+  `name_lod1..3.cas`, with configurable **LOD1/2/3 pct** and a **Min. verts** floor. The reduction (quadric
+  edge collapse: vertices are merged into neighbours, none added or moved) runs in the library while
+  exporting, so the scene itself is never changed. UV seams, material/colour borders, open edges and hard
+  edges keep their outline, and every vertex keeps its skin weights; normals are rebuilt where the
+  reduction changed faces.
+
+### Animation import
+
+- **Import Animation** — imports a `.cas` animation. Scene CAS animations are matched to scene nodes by
+  name; packed (game/unit) animations are applied directly to the scene skeleton in bone order.
+- **Replace keys / Insert at start / Append at end** (`ddPlace`), with an **At frame** spinner for Replace.
+- **Sync Pos** — when inserting/appending (or chaining a sequence), moves the skeleton horizontally so the
+  joined animations don't jump.
+- **Rotation controller** (Euler XYZ / TCB) — chosen when Replace creates new keys.
+- **Import sequence** — pick several `.cas` animation files (multi-select), reorder them in a dialog (Up /
+  Down buttons, or drag the rows by their handle; a folder-icon button lets you swap any file's path), then
+  Import. Each animation starts the frame after the previous one ends; Replace/Insert/Append place the
+  whole sequence, and Sync Pos joins the individual files to each other without a jump.
+- **From .xml file** — instead of the sequence dialog, pick a sequence `.xml` (as written by "Export
+  sequence") and import its animations in the order and with the paths recorded in the file directly. A
+  file that has moved is also looked for next to the xml.
+- Importing animation keys (single file, sequence, or model with "Import anim keys") sets the scene to
+  20 FPS. Keys already in the scene keep their existing frame numbers.
+
+### Animation export
+
+- **Export Animation** — exports a `.cas` animation in the chosen format, one key per Max frame (the game
+  plays packed/unit animations at 20 FPS).
+- **Format** (`ddAnimFmt`): **Auto** (packed for skinned units / v1-style skeletons or after importing a
+  packed animation, otherwise scene CAS), **Unit (packed)** (bone-order format used by `pack.dat`), or
+  **Engine (scene CAS)** (named nodes, loaded as a loose file — siege engines, animated buildings).
+- **Start Frame / End Frame**, with a **Sync** button to re-read the scene's animation range at any time.
+  These follow the scene's animation range automatically (Time Configuration changes, imports), but values
+  typed by hand are kept until the next sync.
+- **Force no translations** — suppresses translation keys for every bone below the top level (the top-level
+  bone still moves the whole skeleton); overrides any per-bone flags.
+- **Export sequence** — export several animations at once: choose the output folder, then name each file
+  and set its first/last frame (`+` adds a row, `-` removes one). **"Chain the frames automatically"** makes
+  each file start the frame after the previous one ends, and `+`/`-` extend/split so the last file always
+  ends on the scene's last frame. Packed animations need an odd frame count: even-length rows are flagged
+  red (the file would lose its last frame on export) and `+` can split a row into two odd halves. Existing
+  files on disk are listed before being overwritten; rows are restored for the same scene while its range
+  is unchanged, and after "Import sequence" the rows start pre-filled from the imported files.
+- **Write sequence .xml** — also writes a `.xml` next to the exported files (named in the sequence dialog)
+  listing every file's full path and first/last frame, in order:
+  ```xml
+  <cas_sequence version="1">
+    <animation file="F:\anims\walk.cas" start="0" end="40" />
+    ...
+  </cas_sequence>
+  ```
+  Paired with "Import sequence" > "From .xml file" to reload the same set of animations without rebuilding
+  the sequence dialog. Also available from scripts via `RexCas_ImportAnimSequenceXml` /
+  `RexCas_ExportAnimSequence` with an xml path.
+- Animation import/export both require every bone to have a base pose (`cas_base_pose`, set by model
+  import or by Grasp/Release); if any bone is missing one, the tool asks first and otherwise falls back to
+  reading the pose from the (possibly already-animated) scene.
+
+### Bone / pose tools
+
+- **Grasp** — remembers the current model's base pose (skeleton positions) in memory; you can then switch
+  scenes.
+- **Release** — stores the grasped base pose onto the bones of the current scene (matched by name, else by
+  order). Used by animation import and export.
+- **Reset Bone / Reset All** — moves the selected bone(s), or every bone, back to its base-pose position at
+  the current frame.
+- **Force Transform / Skip Transform / Reset** (selection-only) — for animation export, forces translation
+  keys to always be written for the selected bones, never written, or clears the override (keys are then
+  only written when the bone actually moves).
+- **Sync Bone** — keys a bone's world position and rotation to match a selected object on every frame of
+  the animation range.
+- **Deparent Bones** — links every bone straight to the root while keeping its world-space animation;
+  useful for animated buildings, which have no real bone hierarchy.
+- **Copy Frame / Paste Frame** — copies every bone's pose at the current frame into memory, and pastes it
+  back (matched by name, else by order) into the same or another scene. **Current frame only** toggles
+  whether pasting sets keyframes (animate on) or just repositions bones without keying.
+
+### Misc
+
+- **Dump CAS** — prints the full parsed contents of a `.cas` file to the MAXScript Listener (replaces v1's
+  import/export log files).
+- A dark-themed progress dialog (`RexCasProgress`) shows status during long import/export/LOD operations.
+
+## Notes carried over from v1 that no longer apply
+
+- v1's "Inverse Quaternion" and "Convert to TCB" export options are gone — v2 samples the final Max
+  transforms directly, so controller type and quaternion handedness no longer matter.
+- v1's per-operation log text files are replaced by "Dump CAS" and Listener output.
+
+## Version history
+
+See the revision history comment at the top of [`RTW_CAS_v2.ms`](RTW_CAS_v2.ms) for the full v1.0 → v2.0
+changelog.
