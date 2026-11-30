@@ -4,7 +4,10 @@
 > Use **`RTW_CAS_v2.ms`** (+ `RTWCas.dll`) for all new work. Everything below describes **v2**.
 
 Import / export tool for Rome: Total War, Rome: Remastered (RR) and REX `.cas` models and animations, for
-3ds Max 2018+. By Sirrianus Dagovax (Dagovax Games).
+3ds Max. Developed and tested on 3ds Max 2018; it should also run on considerably older releases, since it
+only needs MAXScript's `dotNetObject`/`dotNetClass` interop (supported since 3ds Max 9) and .NET Framework
+4.0 for the compiled library (hosted by 3ds Max since the 2013 release) — but older versions than 2018
+haven't actually been tested, so this isn't a guarantee. By Sirrianus Dagovax (Dagovax Games).
 
 ## What's new in v2
 
@@ -16,9 +19,9 @@ its animation import/export relies on fragile heuristics.
 
 ## Installation
 
-Copy this folder's `RTW_CAS_v2.ms` and `RTWCas.dll` into your `3ds Max 2018\scripts\RTWCas\` folder, then
-run the script (or drag it onto the viewport). The tool appears in the **Utilities** panel under the name
-shown by `RexCas_ToolName` (e.g. "RTW Cas Tools v2.0").
+Copy this folder's `RTW_CAS_v2.ms` and `RTWCas.dll` into your `3ds Max\scripts\RTWCas\` folder, then run the
+script (or drag it onto the viewport). The tool appears in the **Utilities** panel under the name shown by
+`RexCas_ToolName` (e.g. "RTW Cas Tools v2.0").
 
 - If `RTWCas.dll` is missing, the tool throws an error on load and the panel does not open.
 

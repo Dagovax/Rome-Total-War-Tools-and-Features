@@ -1,5 +1,8 @@
 /*
-    RTWCas Importer / Exporter v2 for 3ds Max 2018+
+    RTWCas Importer / Exporter v2 for 3ds Max
+    Developed and tested on 3ds Max 2018; likely also works on older releases back to 3ds Max 2013, since it
+    only needs MAXScript's dotNetObject/dotNetClass interop and .NET Framework 4.0 for the compiled library,
+    but earlier versions have not been tested.
     by Sirrianus Dagovax (dagovax@gmail.com)
 
     Please do not distribute any part of this script without permission.
