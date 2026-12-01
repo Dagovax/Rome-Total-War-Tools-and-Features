@@ -31,15 +31,18 @@ script (or drag it onto the viewport). The tool appears in the **Utilities** pan
   is named **"Scene Root"** for the RTW axis mapping, or **"Armature"** for the Collada mapping (as in v1).
   Export and animation import pick the mapping from the root's name; the game file itself always calls the
   node "Scene Root".
-- After every import (model, animation or sequence) the bones show their links to their parent bone (**Display
-  Links**), including the links to the root (the first CAS bone), like the old CAS script. Display only.
+- The root is not a bone: it only holds the scene, with everything linked under it. Meshes are never skinned
+  to it and it is never animated (animation import leaves it without keys).
+- After every import (model, animation or sequence) the bones show their links to their child bones
+  (**Display Links**), like the old CAS script; the root draws none. Display only.
 - **"Ignore Hidden / Frozen"** applies to model and animation export (including bones/armatures and their
   descendants); disable it to include them anyway.
 - Rigid meshes are linked to the node they follow. Meshes with a Skin modifier export as **flexi** (one
-  bone per vertex; vanilla RTW/RR) or **weighted** (a bone blended with its parent; REX, and also OG RTW
+  bone per vertex; vanilla RTW/RR) or **weighted** (two bones blended, the two strongest per vertex, any pair; REX, and also OG RTW
   via `model_flexi_m`, though only in a limited form there).
 - Collada / "Armature" scenes: every mesh is linked to the Armature and skinned; rigid meshes get a Skin
-  modifier with one bone at full weight. A mesh skinned fully to one bone round-trips as a rigid mesh.
+  modifier with one bone at full weight (meshes on the root itself are only linked, not skinned). A mesh
+  skinned fully to one bone round-trips as a rigid mesh.
 - User properties written on import / read on export:
   - **bones**: `cas_node_index`, `cas_base_pose` (game units), `cas_props`, `ForcePosition` / `SkipPosition`
     (v1's `InitialPosition` is used as a fallback when `cas_base_pose` is missing)
@@ -89,7 +92,7 @@ script (or drag it onto the viewport). The tool appears in the **Utilities** pan
   dialog to add, remove, rename and reorder the names. The names, the picked one and the checkbox are
   remembered between Max sessions (`plugcfg\RexCas.ini`).
 - **Skinned meshes as** — "As imported" / "Flexi (vanilla)" / "Weighted (REX)": flexi is one bone per
-  vertex (works in vanilla RTW and RR); weighted blends a bone with its parent — supported by REX, and
+  vertex (works in vanilla RTW and RR); weighted blends the two strongest bones of each vertex (any pair, e.g. a bone and an ancestor) — supported by REX, and
   also by OG RTW via `model_flexi_m`, though only in a limited form there.
 - **Selected meshes only** — export only the current selection.
 - **Ignore Hidden / Frozen** — skip hidden/frozen meshes, bones and armatures (and their descendants).
@@ -105,6 +108,9 @@ script (or drag it onto the viewport). The tool appears in the **Utilities** pan
   exporting, so the scene itself is never changed. UV seams, material/colour borders, open edges and hard
   edges keep their outline, and every vertex keeps its skin weights; normals are rebuilt where the
   reduction changed faces.
+  The dropdown under it picks the file names: **lod0..lod3 (RR)** (`name_lod0.cas` .. `name_lod3.cas`) or
+  **high..lowest (OG)**, as in the original RTW files (`name_high.cas`, `name_med.cas`, `name_low.cas`,
+  `name_lowest.cas`). A LOD suffix on the picked file name is replaced; the choice is kept between Max sessions.
 
 ### Animation import
 

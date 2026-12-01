@@ -32,6 +32,10 @@
     v2.05 -- the panel sections (Settings, Skeleton, Bone Flags, Import, Export, Animations, Debug) are collapsible
              rollouts: collapsed when Max starts, then they keep the state you give them while Max runs
     v2.06 -- after every import the links between the bones are shown (Display Links), as in the old CAS script
+    v2.07 -- the root ("Scene Root" / "Armature") is never skinned to or animated: Collada rigid meshes on the root
+             are linked to it without a Skin modifier, animation import leaves the root unkeyed
+    v2.08 -- LOD file names: name_lod0..3 (RR) or name_high / _med / _low / _lowest (original RTW), picked under
+             "Export LODs" and kept between Max sessions
 
     Import / export of Rome: Total War CAS models (rigid, flexi and weighted skinned meshes) and animations
     (scene CAS and the packed format the game uses for units).
@@ -41,13 +45,15 @@
 
     Scene conventions
       - Nodes (bones) are helpers (Dummy / Point), Max bones or biped parts linked under the root node.
-        After every import (model, animation, sequence) the bones show their links (Display Links) to their
-        parent bone, including the root (first CAS bone), so the skeleton is visible. Display only.
+        After every import (model, animation, sequence) every bone shows its links to its child bones (Display
+        Links), so the skeleton is visible; the root draws none. Display only.
+        The root is not a bone: it only holds the scene (everything is linked under it). Meshes are never skinned
+        to it and it is never animated: animation import leaves it without keys.
         The root is "Scene Root" for the RTW axis mapping and "Armature" for Collada (as in v1); export and
         animation import pick the mapping from the root name. The game file always calls it "Scene Root".
         The Axis mapping defaults to Collada ("Armature"); it is used for model import and scenes without a root.
-      - A model with no nodes besides its root imports as plain meshes without a root (unless its root animation is
-        imported); export writes the file's "Scene Root" by itself.
+      - A model with no nodes besides its root imports as plain meshes without a root; export writes the file's
+        "Scene Root" by itself.
       - Materials: only CAS materials with a texture are created, named after the texture name in the CAS without
         its folder (e.g. ##water.tga.dds); meshes with an untextured material get none. The full texture name
         (with its folder) is kept in the material's app data, so export writes it unchanged even when the texture
@@ -60,7 +66,7 @@
       - "Ignore Hidden / Frozen" applies to model and animation export, including bones, armatures and their
         descendants. Disable it to include them. CAS still requires its own "Scene Root" file node.
       - Rigid meshes are linked to the node they follow; meshes with a Skin modifier are exported as
-        flexi (one bone per vertex, vanilla RTW) or weighted (a bone and its parent, blended).
+        flexi (one bone per vertex, vanilla RTW) or weighted (two bones blended, any two: the 2 strongest per vertex).
       - Collada ("Armature"): every mesh is linked to the Armature and skinned; rigid meshes get a Skin modifier
         with their one bone at full weight. A mesh skinned fully to one bone exports as a rigid mesh of that bone
         (imported rigid meshes always, new meshes in engine / building scenes).
@@ -81,7 +87,7 @@
       - Alpha meshes (cas_alpha) get a copy of their material with the texture alpha as opacity map, so the
         viewport shows their transparency; it exports as the same CAS material.
       - "Export LODs" writes name_lod0.cas and reduced copies name_lod1..3.cas (percent of the vertices per LOD) in
-        one go. The reduction runs in the library while exporting (quadric edge collapse: vertices are merged into
+        one go; the names can also be name_high / _med / _low / _lowest.cas, as in the original RTW files. The reduction runs in the library while exporting (quadric edge collapse: vertices are merged into
         a neighbour, none are added or moved), so the scene is not changed; uv seams, material / colour borders
         and open edges keep their outline, hard edges are kept by their sharpness and every vertex keeps its skin.
         Normals are rebuilt from the smoothing where the reduction changed the faces.
@@ -151,6 +157,8 @@ global RexCas_AnimFrames = 0
 global RexCas_Busy = false
 global RexCas_UIState
 global RexCas_ExpSeqLast
+-- functions called before their definition: declared here, else a fresh Max compiles the call as undefined
+global RexCas_ScenePacked
 global RexCas_VersionText = formattedPrint RexCas_Version format:".2f"
 if RexCas_VersionText[RexCas_VersionText.count] == "0" do
     RexCas_VersionText = substring RexCas_VersionText 1 (RexCas_VersionText.count - 1)
@@ -445,6 +453,8 @@ fn RexCas_ApplyAnim im targets startF p0:0 p1:100 keepKeys:false offset:[0, 0, 0
 (
     local nf = im.FrameCount
     if not keepKeys do for t in targets where t != undefined do deleteKeys t #allKeys
+    -- targets[1] is the root: not a bone, never animated (its keys, from older imports, are removed)
+    if targets.count > 0 and targets[1] != undefined do deleteKeys targets[1] #allKeys
     with animate on
     (
         for fr = 0 to nf - 1 do
@@ -453,10 +463,10 @@ fn RexCas_ApplyAnim im targets startF p0:0 p1:100 keepKeys:false offset:[0, 0, 0
             local w = im.NodeWorldsMax fr
             at time (startF + fr)
             (
-                for i = 1 to targets.count where targets[i] != undefined do
+                for i = 2 to targets.count where targets[i] != undefined do
                 (
                     local m = RexCas_Mat w (i - 1)
-                    if i > 1 do m.row4 += offset
+                    m.row4 += offset
                     targets[i].transform = m
                 )
             )
@@ -873,6 +883,7 @@ fn RexCas_SkinMesh obj sd nodes =
 )
 
 -- Collada scenes: a rigid mesh is skinned 100% to its one bone, so it follows the Armature like the skinned meshes.
+-- Never called for the root (meshes on it are only linked to it).
 fn RexCas_SkinRigid obj boneNode =
 (
     max modify mode
@@ -912,7 +923,7 @@ fn RexCas_SkinSingleNode sk nodes =
 
 -- Imports a CAS model: nodes become Dummy helpers under "Scene Root", meshes are linked / skinned to them.
 -- A file with no nodes besides its root imports as plain meshes, without a root (export adds the file's root
--- again); only when its root animation is imported the root is created, to carry the keys.
+-- again). The root is not a bone: never skinned to, never keyed.
 fn RexCas_DoImportModel fpath importAnim keepNormals =
 (
     RexCas_Progress 0 msg:"Reading file"
@@ -920,7 +931,7 @@ fn RexCas_DoImportModel fpath importAnim keepNormals =
     im.Load fpath RexCas_Axis RexCas_Scale
     sliderTime = 0f
     local nodes = #()
-    local hasRoot = im.NodeCount > 1 or (importAnim and im.NodeCount == 1 and im.FrameCount > 1)
+    local hasRoot = im.NodeCount > 1
     local w0 = im.NodeWorldsMax 0
     local bsz = 0.03 * RexCas_Scale
     if hasRoot do for i = 0 to im.NodeCount - 1 do
@@ -974,9 +985,10 @@ fn RexCas_DoImportModel fpath importAnim keepNormals =
             local bn = if im.MNode >= 0 and im.MNode < nodes.count then nodes[im.MNode + 1] else undefined
             if RexCas_Axis == 1 and nodes.count > 0 then
             (
-                -- Collada: every mesh lives under the Armature and is skinned, rigid ones to their one bone
+                -- Collada: every mesh lives under the Armature and is skinned, rigid ones to their one bone;
+                -- those on the root itself (not a bone) are only linked to it
                 obj.parent = nodes[1]
-                append rigidBone (if bn == undefined then nodes[1] else bn)
+                append rigidBone (if bn == undefined or bn == nodes[1] then undefined else bn)
             )
             else
             (
@@ -1073,7 +1085,8 @@ fn RexCas_DoImportAnim fpath startF place syncPos tcb =
     -- frames that already hold keys
     local first = undefined
     local last = undefined
-    if place != #replace do for t in targets where t != undefined do
+    -- the root is never keyed, so its (old) keys don't count
+    if place != #replace do for t in targets where t != undefined and t != targets[1] do
     (
         local kt = RexCas_KeyTimes t
         if kt.count > 0 do
@@ -1422,7 +1435,8 @@ fn RexCas_Result info ex warnings =
 )
 
 -- Exports the scene as a CAS model. skinMode: #asImported, #flexi or #weighted.
--- lods: undefined, or #("80 50 10", minVerts): also writes reduced copies (see MaxExporter.SaveModelLods).
+-- lods: undefined, or #("80 50 10", minVerts, naming): also writes reduced copies (see MaxExporter.SaveModelLods;
+-- naming 0 = name_lod0..3, 1 = name_high / _med / _low / _lowest).
 -- autoSmooth: recompute smoothing groups by face angle (autoSmoothAngle, degrees) on the export snapshot only.
 fn RexCas_DoExportModel fpath skinMode selectedOnly allFrames skipHidden lods:undefined autoSmooth:false autoSmoothAngle:45.0 =
 (
@@ -1478,7 +1492,7 @@ fn RexCas_DoExportModel fpath skinMode selectedOnly allFrames skipHidden lods:un
     if oldSel.count > 0 then select oldSel else clearSelection()
     RexCas_Progress 92 msg:(if lods == undefined then "Writing file" else "Building LODs")
     if lods != undefined then
-        RexCas_Result ("Exported LODs:\n" + ex.SaveModelLods fpath allFrames lods[1] lods[2]) ex warnings
+        RexCas_Result ("Exported LODs:\n" + ex.SaveModelLods fpath allFrames lods[1] lods[2] (if lods.count > 2 then lods[3] else 0)) ex warnings
     else
         RexCas_Result ("Exported " + (filenameFromPath fpath) + ": " + ex.SaveModel fpath allFrames) ex warnings
 )
@@ -1566,14 +1580,16 @@ fn RexCas_DoExportAnimSequence dir entries packed noTrans skipHidden xml:undefin
     "Exported a sequence of " + n as string + " animations to " + dir + ":" + res + xmlNote + problems
 )
 
--- Shows the skeleton as linked bones after an import: Display Links on every bone below the root (the first CAS
--- bone, "Scene Root" / "Armature"), so Max draws the links between the bones, including those to the root. Display only. Helpers with Bone On (set by the
--- v2.06 test builds) get it turned off again; it made no links show and could stretch their parents.
+-- Shows the skeleton as linked bones after an import: Display Links on every bone below the root, so Max draws
+-- each bone's links to its child bones. The root ("Scene Root" / "Armature") is not a bone and draws none.
+-- Display only. Helpers with Bone On (set by the v2.06 test builds) get it turned off again; it made no links
+-- show and could stretch their parents.
 fn RexCas_ShowLinks =
 (
     local root = RexCas_FindRoot()
     if root == undefined do return ok
     local nodes = RexCas_CollectNodes root
+    root.showLinks = false
     for i = 2 to nodes.count where isValidNode nodes[i] do
     (
         local b = nodes[i]
@@ -1890,7 +1906,7 @@ fn RexCas_Finish s err quiet:false =
 
 -- Save dialog for a .cas: the file name of the scene, in the folder of the last export of this kind (key "ModelDir" /
 -- "AnimDir" in plugcfg\RexCas.ini; the scene folder the first time). overwritePrompt:false asks nothing when the
--- picked file exists (LOD export writes name_lodN files, not the picked name; RexCas_ConfirmLodFiles checks those).
+-- picked file exists (LOD export writes name_lodN / name_high.. files, not the picked name; RexCas_ConfirmLodFiles checks those).
 -- Shown by a small helper process of the library (%TEMP%\RexCas), so Max's dark colours don't grey out its boxes.
 fn RexCas_SaveDialog caption dirKey overwritePrompt:true =
 (
@@ -2000,20 +2016,15 @@ fn RexCas_PickAnimExportRanges packed:undefined skipHidden:true xml:false =
     )
 )
 
--- The files a LOD export of f writes (name_lod0 plus one per LOD above 0 pct, as MaxExporter.SaveModelLods):
--- true when none of them exists or the user agrees to replace them.
-fn RexCas_ConfirmLodFiles f pcts =
+-- The files a LOD export of f writes (LOD0 plus one per LOD above 0 pct, named as MaxExporter.SaveModelLods does;
+-- naming 0 = name_lod0.., 1 = name_high..): true when none of them exists or the user agrees to replace them.
+fn RexCas_ConfirmLodFiles f pcts naming =
 (
-    local base = (dotNetClass "System.Text.RegularExpressions.Regex").Replace (getFilenameFile f) "_lod\\d+$" "" \
-        (dotNetClass "System.Text.RegularExpressions.RegexOptions").IgnoreCase
     local n = 0
     for p in pcts where p > 0 do n += 1
+    local names = filterString ((RexCas_New "MaxExporter").LodFileNames f n naming) "\n"
     local existing = ""
-    for i = 0 to n do
-    (
-        local name = base + "_lod" + i as string + ".cas"
-        if doesFileExist (getFilenamePath f + name) do existing += "\n" + name
-    )
+    for name in names where doesFileExist (getFilenamePath f + name) do existing += "\n" + name
     existing == "" or queryBox ("These files already exist:" + existing + "\n\nReplace them?") title:RexCas_ToolName
 )
 
@@ -2033,18 +2044,28 @@ fn RexCas_RangeCallbacks enable =
 -- Reloading: the old utility must be closed before it is redefined (redefining an open rollout crashes Max, and one
 -- left behind shows up next to the new one). While another command panel shows, .open is false, yet Max puts the
 -- utility back when the Utilities panel returns; closeUtility only works reliably with the Utilities panel showing.
--- So close it regardless, before and after switching to the Utilities panel (its close handler removes the sections);
--- stop the reload with a message rather than crash when the old utility or a section still won't close.
+-- So close it regardless, before and after switching to the Utilities panel (its close handler removes the sections).
+-- Sections still showing after that (left behind without their utility, e.g. by an earlier load that failed half-way)
+-- are removed from the Utilities panel themselves. Stop the reload with a message rather than crash when the old
+-- utility or a section still won't close.
 if RexCas_NoUI != true and classOf RexCasTools == RolloutClass do
 (
+    local sections = #(RexCasRoSettings, RexCasRoSkeleton, RexCasRoFlags, RexCasRoImport, RexCasRoExport, RexCasRoAnims, RexCasRoDebug)
     try (closeUtility RexCasTools) catch ()
     try (setCommandPanelTaskMode #utility) catch ()
+    try (windows.processPostedMessages()) catch ()
     try (closeUtility RexCasTools) catch ()
-    local stillOpen = try (RexCasTools.open) catch (false)
-    for ro in #(RexCasRoSettings, RexCasRoSkeleton, RexCasRoFlags, RexCasRoImport, RexCasRoExport, RexCasRoAnims, RexCasRoDebug) \
-        where classOf ro == RolloutClass and (try (ro.open) catch (false)) do stillOpen = true
-    if stillOpen do
-        throw (RexCas_ToolName + " could not close its open panel to reload. Close the " + RexCas_ToolName + " utility (Utilities panel, or restart Max) and run the script again.")
+    for ro in sections where classOf ro == RolloutClass and (try (ro.open) catch (false)) do try (removeRollout ro) catch ()
+    if (try (RexCasTools.open) catch (false)) do
+    (
+        try (closeUtility RexCasTools) catch ()
+        try (removeRollout RexCasTools) catch ()
+    )
+    local still = ""
+    for ro in (#(RexCasTools) + sections) where classOf ro == RolloutClass and (try (ro.open) catch (false)) do
+        still += (if still == "" then "" else ", ") + (try (ro.name as string) catch ("?"))
+    if still != "" do
+        throw (RexCas_ToolName + " could not close its open panel to reload (still open: " + still + "). Close the " + RexCas_ToolName + " utility (Utilities panel, or restart Max) and run the script again.")
 )
 
 global RexCas_PickNames
@@ -2254,13 +2275,14 @@ rollout RexCasRoExport "Export"
     dropdownlist ddAuthor "" items:RexCas_Authors width:130 align:#center enabled:RexCas_AuthorOn tooltip:"The name written as AUTHOR into exported files."
     label lblExpModel " === MESHES ===" height:15 align:#center
     label lblSkin "Skinned meshes as:" width:130
-    radiobuttons rbSkin "" labels:#("As imported", "Flexi (vanilla)", "Weighted (REX)") columns:1 width:130 tooltip:"Flexi: 1 bone per vertex, works in vanilla RTW. Weighted: a bone blended with its parent, REX only. As imported: weighted if the mesh was imported as weighted, else flexi."
+    radiobuttons rbSkin "" labels:#("As imported", "Flexi (vanilla)", "Weighted (REX)") columns:1 width:130 tooltip:"Flexi: 1 bone per vertex, works in vanilla RTW. Weighted: two bones blended (the 2 strongest per vertex), REX only. As imported: weighted if the mesh was imported as weighted, else flexi."
     checkbox cbSelOnly "Selected meshes only" width:130 height:15
     checkbox cbSkipHidden "Ignore Hidden / Frozen" width:130 height:15 checked:true tooltip:"Applies to model and animation export: skip hidden / frozen meshes, bones and armatures, including their descendants. Turn off to export them too."
     checkbox cbAutoSmooth "Auto Smooth" width:130 height:15 tooltip:"Recompute smoothing groups by face angle before export, like the old Smooth modifier's Auto Smooth button. Only applied to the temporary export copy: the scene mesh itself is never touched."
     spinner spSmoothAngle "Angle:" type:#float range:[0.0, 180.0, 45.0] width:75 align:#center enabled:false tooltip:"Faces within this angle of each other (in degrees) are smoothed together; a bigger angle smooths over sharper edges."
     checkbox cbAnimModel "Animated (all frames)" width:130 height:15 tooltip:"Write every frame of the animation range (animated buildings / engines). Off: the first frame is the bind pose."
-    checkbox cbLods "Export LODs" width:130 height:15 tooltip:"Also write reduced copies of the model next to it: name_lod0.cas (full) and name_lod1..3.cas. The scene is not changed: the meshes are reduced while exporting, keeping uv seams, hard edges, material borders, open edges and skin weights."
+    checkbox cbLods "Export LODs" width:130 height:15 tooltip:"Also write reduced copies of the model next to it: name_lod0.cas (full) and name_lod1..3.cas, or name_high / _med / _low / _lowest.cas (see the names below). The scene is not changed: the meshes are reduced while exporting, keeping uv seams, hard edges, material borders, open edges and skin weights."
+    dropdownlist ddLodNames "" items:#("Names: lod0..lod3 (RR)", "Names: high..lowest (OG)") width:130 align:#center enabled:false tooltip:"File names of the LODs. RR: name_lod0.cas (full), name_lod1, _lod2, _lod3. OG (original RTW): name_high.cas (full), name_med, _low, _lowest. A LOD suffix on the picked file name is replaced. Kept between Max sessions."
     spinner spLod1 "LOD1 pct:" type:#integer range:[0, 99, 80] width:75 align:#center enabled:false tooltip:"Vertices kept in LOD1, in percent of LOD0. 0 = no LOD1."
     spinner spLod2 "LOD2 pct:" type:#integer range:[0, 99, 50] width:75 align:#center enabled:false tooltip:"Vertices kept in LOD2, in percent of LOD0. 0 = no LOD2."
     spinner spLod3 "LOD3 pct:" type:#integer range:[0, 99, 10] width:75 align:#center enabled:false tooltip:"Vertices kept in LOD3, in percent of LOD0. 0 = no LOD3."
@@ -2279,7 +2301,7 @@ rollout RexCasRoExport "Export"
     fn updateLods =
     (
         local en = cbLods.checked
-        spLod1.enabled = en; spLod2.enabled = en; spLod3.enabled = en; spLodMin.enabled = en
+        spLod1.enabled = en; spLod2.enabled = en; spLod3.enabled = en; spLodMin.enabled = en; ddLodNames.enabled = en
     )
     fn syncRange =
     (
@@ -2331,6 +2353,7 @@ rollout RexCasRoExport "Export"
         spLod2.value = RexCas_UIGet 16 spLod2.value
         spLod3.value = RexCas_UIGet 17 spLod3.value
         spLodMin.value = RexCas_UIGet 18 spLodMin.value
+        ddLodNames.selection = if getINISetting RexCas_Ini "Export" "LodNames" == "1" then 2 else 1
         cbExpSeq.checked = RexCas_UIGet 20 cbExpSeq.checked
         cbExpXml.checked = RexCas_UIGet 22 cbExpXml.checked
         cbAutoSmooth.checked = RexCas_UIGet 23 cbAutoSmooth.checked
@@ -2353,6 +2376,7 @@ rollout RexCasRoExport "Export"
     on RexCasRoExport rolledUp st do RexCas_SetSection 5 st
     on cbExpSeq changed v do cbExpXml.enabled = v
     on cbLods changed v do updateLods()
+    on ddLodNames selected i do setINISetting RexCas_Ini "Export" "LodNames" ((i - 1) as string)
     on cbAutoSmooth changed v do spSmoothAngle.enabled = v
     on cbAuthor changed v do
     (
@@ -2374,7 +2398,7 @@ rollout RexCasRoExport "Export"
     on btnExportModel pressed do if not RexCas_Busy do
     (
         local f = if cbLods.checked then RexCas_SaveDialog "Export CAS model LODs (base name)" "ModelDir" overwritePrompt:false else RexCas_SaveDialog "Export CAS model" "ModelDir"
-        if f != undefined and cbLods.checked and not (RexCas_ConfirmLodFiles f #(spLod1.value, spLod2.value, spLod3.value)) do f = undefined
+        if f != undefined and cbLods.checked and not (RexCas_ConfirmLodFiles f #(spLod1.value, spLod2.value, spLod3.value) (ddLodNames.selection - 1)) do f = undefined
         if f != undefined do
         (
             local mode = #(#asImported, #flexi, #weighted)[rbSkin.state]
@@ -2384,7 +2408,7 @@ rollout RexCasRoExport "Export"
             local autoSm = cbAutoSmooth.checked
             local autoSmAngle = spSmoothAngle.value
             local lods = if cbLods.checked then
-                #(spLod1.value as string + " " + spLod2.value as string + " " + spLod3.value as string, spLodMin.value)
+                #(spLod1.value as string + " " + spLod2.value as string + " " + spLod3.value as string, spLodMin.value, ddLodNames.selection - 1)
                 else undefined
             local s = undefined
             local err = undefined
