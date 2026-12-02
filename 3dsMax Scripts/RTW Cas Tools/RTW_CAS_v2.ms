@@ -36,6 +36,10 @@
              are linked to it without a Skin modifier, animation import leaves the root unkeyed
     v2.08 -- LOD file names: name_lod0..3 (RR) or name_high / _med / _low / _lowest (original RTW), picked under
              "Export LODs" and kept between Max sessions
+    v2.10 -- skinned meshes are exported flexi or weighted per mesh, from their weights (the "Skinned meshes as"
+             option and the cas_kind mesh property are gone); "RR rules" LOD option (weighted LOD0, flexi LOD1..3,
+             32751 vertex warnings); fixed model export failing in a freshly started Max; skin weights read
+             exactly from the file on import (older Max releases could leave extra bone weights)
 
     Import / export of Rome: Total War CAS models (rigid, flexi and weighted skinned meshes) and animations
     (scene CAS and the packed format the game uses for units).
@@ -65,16 +69,17 @@
         picked one and the checkbox are kept in plugcfg\RexCas.ini (sections Authors and Export).
       - "Ignore Hidden / Frozen" applies to model and animation export, including bones, armatures and their
         descendants. Disable it to include them. CAS still requires its own "Scene Root" file node.
-      - Rigid meshes are linked to the node they follow; meshes with a Skin modifier are exported as
-        flexi (one bone per vertex, vanilla RTW) or weighted (two bones blended, any two: the 2 strongest per vertex).
+      - Rigid meshes are linked to the node they follow. Each mesh with a Skin modifier is checked on export: flexi
+        (one bone per vertex, vanilla RTW) when every vertex follows one bone, else weighted (two bones blended,
+        any two: the 2 strongest per vertex).
       - Collada ("Armature"): every mesh is linked to the Armature and skinned; rigid meshes get a Skin modifier
         with their one bone at full weight. A mesh skinned fully to one bone exports as a rigid mesh of that bone
-        (imported rigid meshes always, new meshes in engine / building scenes).
+        in engine / building scenes; unit (packed) scenes keep it a flexi mesh.
       - User properties written on import and read on export:
           bones:  cas_node_index, cas_base_pose (game units), cas_props, ForcePosition / SkipPosition
                   (the v1 script's InitialPosition is used when cas_base_pose is missing)
           root:   cas_anim_format (packed / scene): the animation export format, set by the last import
-          meshes: cas_mesh_index, cas_kind (rigid / flexi / weighted), cas_alpha, cas_props, cas_group
+          meshes: cas_mesh_index, cas_alpha, cas_props, cas_group
       - Imported normals come in as smoothing groups when those give the CAS normals (the mesh stays re-smoothable
         with a Smooth modifier), else as explicit normals, which override smoothing groups (Edit Normals > Reset
         clears them). Exported normals are the final Max normals (explicit or from smoothing groups).
@@ -134,7 +139,7 @@
         with free tools (ILSpy, dnSpy); this only keeps the source out of the folder, it is not obfuscation.
 */
 
-global RexCas_Version = 2.00
+global RexCas_Version = 2.10
 global RexCas_Asm
 global RexCas_AsmStamp
 global RexCas_Dir = getFilenamePath (getThisScriptFilename())
@@ -850,6 +855,25 @@ fn RexCas_GetNormals tms p0:0 p1:100 =
     res
 )
 
+-- Sets the weights of skin vertex v to exactly the bone ids / weights given. ReplaceVertexWeights alone can leave
+-- envelope weights of other bones on a vertex in older Max releases (seen in 3ds Max 2015), so when the vertex still
+-- has influences of other bones they are cleared without normalizing and the given weights are written directly.
+fn RexCas_SetSkinVertex sk v ids ws =
+(
+    skinOps.ReplaceVertexWeights sk v ids ws
+    local extra = false
+    for j = 1 to skinOps.GetVertexWeightCount sk v while not extra do
+        if (skinOps.GetVertexWeight sk v j) > 0.0001 and findItem ids (skinOps.GetVertexWeightBoneID sk v j) == 0 do extra = true
+    if extra do
+    (
+        local cur = for j = 1 to skinOps.GetVertexWeightCount sk v collect skinOps.GetVertexWeightBoneID sk v j
+        skinOps.unNormalizeVertex sk v true
+        for b in cur where findItem ids b == 0 do skinOps.SetVertexWeights sk v b 0.0
+        for k = 1 to ids.count do skinOps.SetVertexWeights sk v ids[k] ws[k]
+        skinOps.unNormalizeVertex sk v false
+    )
+)
+
 -- sd = #(bones, counts, nodes, weights) from the importer
 fn RexCas_SkinMesh obj sd nodes =
 (
@@ -876,7 +900,7 @@ fn RexCas_SkinMesh obj sd nodes =
         local n = counts[v]
         local ids = for j = 1 to n collect idOf[sn[ofs + j] + 1]
         local ws = for j = 1 to n collect sw[ofs + j]
-        skinOps.ReplaceVertexWeights sk v ids ws
+        RexCas_SetSkinVertex sk v ids ws
         ofs += n
     )
     sk
@@ -893,7 +917,7 @@ fn RexCas_SkinRigid obj boneNode =
     modPanel.setCurrentObject sk
     skinOps.addBone sk boneNode 1
     classOf obj
-    for v = 1 to skinOps.GetNumberVertices sk do skinOps.ReplaceVertexWeights sk v 1 1.0
+    for v = 1 to skinOps.GetNumberVertices sk do RexCas_SetSkinVertex sk v #(1) #(1.0)
     sk
 )
 
@@ -975,7 +999,6 @@ fn RexCas_DoImportModel fpath importAnim keepNormals =
         if im.MMtrl >= 0 and im.MMtrl < mats.count and mats[im.MMtrl + 1] != undefined do
             obj.material = if im.MAlpha then RexCas_AlphaMaterial mats[im.MMtrl + 1] alphaMats im.MMtrl else mats[im.MMtrl + 1]
         RexCas_SetProp obj "cas_mesh_index" i
-        RexCas_SetProp obj "cas_kind" im.MKind
         if im.MAlpha do RexCas_SetProp obj "cas_alpha" "true"
         if im.MProps != "" do RexCas_SetProp obj "cas_props" im.MProps
         if im.MGroup != "" do RexCas_SetProp obj "cas_group" im.MGroup
@@ -1299,10 +1322,9 @@ fn RexCas_SendMesh ex obj tm nrm nodes skinMode cache warnings skipHidden:false 
     for m in obj.modifiers where classOf m == Skin do sk = m
     local kind = 0
     local nidx = -1
-    local ckind = RexCas_GetProp obj "cas_kind"
-    -- skinned to one bone only (Collada rigid meshes): a rigid mesh of that bone. New meshes only in engine /
-    -- building scenes; unit models keep their meshes flexi.
-    if sk != undefined and (ckind == "rigid" or (ckind == undefined and not (RexCas_ScenePacked skipHidden:skipHidden))) do
+    -- skinned to one bone only (Collada rigid meshes): a rigid mesh of that bone in engine / building scenes;
+    -- unit models keep their meshes flexi.
+    if sk != undefined and not (RexCas_ScenePacked skipHidden:skipHidden) do
     (
         max modify mode
         select obj
@@ -1312,11 +1334,12 @@ fn RexCas_SendMesh ex obj tm nrm nodes skinMode cache warnings skipHidden:false 
     )
     if sk != undefined do
     (
+        -- 3: the library picks flexi or weighted from the weights
         kind = case skinMode of
         (
             #flexi: 1
             #weighted: 2
-            default: (if ckind == "weighted" then 2 else 1)
+            default: 3
         )
     )
     if kind == 0 and nidx < 0 do (nidx = 0; local k = findItem nodes obj.parent; if k > 0 do nidx = k - 1)
@@ -1434,9 +1457,10 @@ fn RexCas_Result info ex warnings =
     s
 )
 
--- Exports the scene as a CAS model. skinMode: #asImported, #flexi or #weighted.
--- lods: undefined, or #("80 50 10", minVerts, naming): also writes reduced copies (see MaxExporter.SaveModelLods;
--- naming 0 = name_lod0..3, 1 = name_high / _med / _low / _lowest).
+-- Exports the scene as a CAS model. skinMode: #auto (per mesh: weighted when a vertex has 2+ bones, else flexi),
+-- #flexi or #weighted (forced, for scripts).
+-- lods: undefined, or #("80 50 10", minVerts, naming, rr): also writes reduced copies (see MaxExporter.SaveModelLods;
+-- naming 0 = name_lod0..3, 1 = name_high / _med / _low / _lowest; rr: the Remaster's LOD rules).
 -- autoSmooth: recompute smoothing groups by face angle (autoSmoothAngle, degrees) on the export snapshot only.
 fn RexCas_DoExportModel fpath skinMode selectedOnly allFrames skipHidden lods:undefined autoSmooth:false autoSmoothAngle:45.0 =
 (
@@ -1492,7 +1516,7 @@ fn RexCas_DoExportModel fpath skinMode selectedOnly allFrames skipHidden lods:un
     if oldSel.count > 0 then select oldSel else clearSelection()
     RexCas_Progress 92 msg:(if lods == undefined then "Writing file" else "Building LODs")
     if lods != undefined then
-        RexCas_Result ("Exported LODs:\n" + ex.SaveModelLods fpath allFrames lods[1] lods[2] (if lods.count > 2 then lods[3] else 0)) ex warnings
+        RexCas_Result ("Exported LODs:\n" + ex.SaveModelLods fpath allFrames lods[1] lods[2] (if lods.count > 2 then lods[3] else 0) (lods.count > 3 and lods[4] == true)) ex warnings
     else
         RexCas_Result ("Exported " + (filenameFromPath fpath) + ": " + ex.SaveModel fpath allFrames) ex warnings
 )
@@ -1509,7 +1533,7 @@ fn RexCas_ScenePacked skipHidden:false =
     (
         local skinned = false
         for o in geometry while not skinned do
-            if RexCas_Exportable o skipHidden and o.modifiers[#Skin] != undefined and (RexCas_GetProp o "cas_kind") != "rigid" do skinned = true
+            if RexCas_Exportable o skipHidden and o.modifiers[#Skin] != undefined do skinned = true
         if not skinned do for n in (RexCas_CollectNodes root skipHidden:skipHidden) where n != undefined and not skinned do
             if RexCas_GetProp n "InitialPosition" != undefined do skinned = true
         skinned
@@ -1661,7 +1685,7 @@ fn RexCas_ImportAnimSequenceXml xml startF:0 place:#replace syncPos:true tcb:fal
     "Sequence file " + (filenameFromPath xml) + ": " + s
 )
 
-fn RexCas_ExportModel fpath skinMode:#asImported selectedOnly:false allFrames:false skipHidden:true lods:undefined autoSmooth:false autoSmoothAngle:45.0 =
+fn RexCas_ExportModel fpath skinMode:#auto selectedOnly:false allFrames:false skipHidden:true lods:undefined autoSmooth:false autoSmoothAngle:45.0 =
 (
     local s
     try (s = with redraw off (RexCas_DoExportModel fpath skinMode selectedOnly allFrames skipHidden lods:lods autoSmooth:autoSmooth autoSmoothAngle:autoSmoothAngle)) catch (completeRedraw(); throw())
@@ -2274,8 +2298,6 @@ rollout RexCasRoExport "Export"
     button btnAuthors "Edit..." width:50 height:18 align:#right offset:[0, -1] tooltip:"Add, remove, rename or reorder the author names of the list. Kept between Max sessions."
     dropdownlist ddAuthor "" items:RexCas_Authors width:130 align:#center enabled:RexCas_AuthorOn tooltip:"The name written as AUTHOR into exported files."
     label lblExpModel " === MESHES ===" height:15 align:#center
-    label lblSkin "Skinned meshes as:" width:130
-    radiobuttons rbSkin "" labels:#("As imported", "Flexi (vanilla)", "Weighted (REX)") columns:1 width:130 tooltip:"Flexi: 1 bone per vertex, works in vanilla RTW. Weighted: two bones blended (the 2 strongest per vertex), REX only. As imported: weighted if the mesh was imported as weighted, else flexi."
     checkbox cbSelOnly "Selected meshes only" width:130 height:15
     checkbox cbSkipHidden "Ignore Hidden / Frozen" width:130 height:15 checked:true tooltip:"Applies to model and animation export: skip hidden / frozen meshes, bones and armatures, including their descendants. Turn off to export them too."
     checkbox cbAutoSmooth "Auto Smooth" width:130 height:15 tooltip:"Recompute smoothing groups by face angle before export, like the old Smooth modifier's Auto Smooth button. Only applied to the temporary export copy: the scene mesh itself is never touched."
@@ -2283,6 +2305,7 @@ rollout RexCasRoExport "Export"
     checkbox cbAnimModel "Animated (all frames)" width:130 height:15 tooltip:"Write every frame of the animation range (animated buildings / engines). Off: the first frame is the bind pose."
     checkbox cbLods "Export LODs" width:130 height:15 tooltip:"Also write reduced copies of the model next to it: name_lod0.cas (full) and name_lod1..3.cas, or name_high / _med / _low / _lowest.cas (see the names below). The scene is not changed: the meshes are reduced while exporting, keeping uv seams, hard edges, material borders, open edges and skin weights."
     dropdownlist ddLodNames "" items:#("Names: lod0..lod3 (RR)", "Names: high..lowest (OG)") width:130 align:#center enabled:false tooltip:"File names of the LODs. RR: name_lod0.cas (full), name_lod1, _lod2, _lod3. OG (original RTW): name_high.cas (full), name_med, _low, _lowest. A LOD suffix on the picked file name is replaced. Kept between Max sessions."
+    checkbox cbLodRR "RR rules" width:130 height:15 enabled:false tooltip:"Follow the Remaster's LOD rules: skinned meshes are weighted (model_flexi_m, up to 2 bones per vertex) in LOD0, which RR needs or it crashes, and flexi (1 bone per vertex) in LOD1..3. Warns when a skinned model has more than 32751 vertices in a file, or a mesh of a static model has (counted as in the file: split by uv / normal). Kept between Max sessions."
     spinner spLod1 "LOD1 pct:" type:#integer range:[0, 99, 80] width:75 align:#center enabled:false tooltip:"Vertices kept in LOD1, in percent of LOD0. 0 = no LOD1."
     spinner spLod2 "LOD2 pct:" type:#integer range:[0, 99, 50] width:75 align:#center enabled:false tooltip:"Vertices kept in LOD2, in percent of LOD0. 0 = no LOD2."
     spinner spLod3 "LOD3 pct:" type:#integer range:[0, 99, 10] width:75 align:#center enabled:false tooltip:"Vertices kept in LOD3, in percent of LOD0. 0 = no LOD3."
@@ -2301,7 +2324,7 @@ rollout RexCasRoExport "Export"
     fn updateLods =
     (
         local en = cbLods.checked
-        spLod1.enabled = en; spLod2.enabled = en; spLod3.enabled = en; spLodMin.enabled = en; ddLodNames.enabled = en
+        spLod1.enabled = en; spLod2.enabled = en; spLod3.enabled = en; spLodMin.enabled = en; ddLodNames.enabled = en; cbLodRR.enabled = en
     )
     fn syncRange =
     (
@@ -2342,7 +2365,6 @@ rollout RexCasRoExport "Export"
     on RexCasRoExport open do
     (
         updateAuthors()
-        rbSkin.state = RexCas_UIGet 2 rbSkin.state
         cbSelOnly.checked = RexCas_UIGet 3 cbSelOnly.checked
         cbSkipHidden.checked = RexCas_UIGet 4 cbSkipHidden.checked
         cbAnimModel.checked = RexCas_UIGet 5 cbAnimModel.checked
@@ -2354,6 +2376,7 @@ rollout RexCasRoExport "Export"
         spLod3.value = RexCas_UIGet 17 spLod3.value
         spLodMin.value = RexCas_UIGet 18 spLodMin.value
         ddLodNames.selection = if getINISetting RexCas_Ini "Export" "LodNames" == "1" then 2 else 1
+        cbLodRR.checked = getINISetting RexCas_Ini "Export" "LodRR" == "1"
         cbExpSeq.checked = RexCas_UIGet 20 cbExpSeq.checked
         cbExpXml.checked = RexCas_UIGet 22 cbExpXml.checked
         cbAutoSmooth.checked = RexCas_UIGet 23 cbAutoSmooth.checked
@@ -2367,7 +2390,7 @@ rollout RexCasRoExport "Export"
     on RexCasRoExport close do
     (
         RexCas_RangeCallbacks false
-        RexCas_UISet 2 rbSkin.state; RexCas_UISet 3 cbSelOnly.checked; RexCas_UISet 4 cbSkipHidden.checked
+        RexCas_UISet 3 cbSelOnly.checked; RexCas_UISet 4 cbSkipHidden.checked
         RexCas_UISet 5 cbAnimModel.checked; RexCas_UISet 10 cbNoTrans.checked; RexCas_UISet 13 ddAnimFmt.selection
         RexCas_UISet 14 cbLods.checked; RexCas_UISet 15 spLod1.value; RexCas_UISet 16 spLod2.value
         RexCas_UISet 17 spLod3.value; RexCas_UISet 18 spLodMin.value; RexCas_UISet 20 cbExpSeq.checked
@@ -2377,6 +2400,7 @@ rollout RexCasRoExport "Export"
     on cbExpSeq changed v do cbExpXml.enabled = v
     on cbLods changed v do updateLods()
     on ddLodNames selected i do setINISetting RexCas_Ini "Export" "LodNames" ((i - 1) as string)
+    on cbLodRR changed v do setINISetting RexCas_Ini "Export" "LodRR" (if v then "1" else "0")
     on cbAutoSmooth changed v do spSmoothAngle.enabled = v
     on cbAuthor changed v do
     (
@@ -2401,20 +2425,19 @@ rollout RexCasRoExport "Export"
         if f != undefined and cbLods.checked and not (RexCas_ConfirmLodFiles f #(spLod1.value, spLod2.value, spLod3.value) (ddLodNames.selection - 1)) do f = undefined
         if f != undefined do
         (
-            local mode = #(#asImported, #flexi, #weighted)[rbSkin.state]
             local sel = cbSelOnly.checked
             local allF = cbAnimModel.checked
             local skip = cbSkipHidden.checked
             local autoSm = cbAutoSmooth.checked
             local autoSmAngle = spSmoothAngle.value
             local lods = if cbLods.checked then
-                #(spLod1.value as string + " " + spLod2.value as string + " " + spLod3.value as string, spLodMin.value, ddLodNames.selection - 1)
+                #(spLod1.value as string + " " + spLod2.value as string + " " + spLod3.value as string, spLodMin.value, ddLodNames.selection - 1, cbLodRR.checked)
                 else undefined
             local s = undefined
             local err = undefined
             RexCas_Busy = true
             RexCas_ProgressBegin ("Exporting " + filenameFromPath f)
-            try (s = RexCas_ExportModel f skinMode:mode selectedOnly:sel allFrames:allF skipHidden:skip lods:lods autoSmooth:autoSm autoSmoothAngle:autoSmAngle) catch (err = (getCurrentException()) as string)
+            try (s = RexCas_ExportModel f selectedOnly:sel allFrames:allF skipHidden:skip lods:lods autoSmooth:autoSm autoSmoothAngle:autoSmAngle) catch (err = (getCurrentException()) as string)
             RexCas_Finish s err quiet:true
         )
     )

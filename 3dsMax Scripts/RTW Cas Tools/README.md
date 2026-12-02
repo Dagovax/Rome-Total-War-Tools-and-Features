@@ -21,7 +21,7 @@ its animation import/export relies on fragile heuristics.
 
 Copy this folder's `RTW_CAS_v2.ms` and `RTWCas.dll` into your `3ds Max\scripts\RTWCas\` folder, then run the
 script (or drag it onto the viewport). The tool appears in the **Utilities** panel under the name shown by
-`RexCas_ToolName` (e.g. "RTW Cas Tools v2.0").
+`RexCas_ToolName` (e.g. "RTW Cas Tools v2.1").
 
 - If `RTWCas.dll` is missing, the library cannot load and the tool's functions will not work.
 - Before running a downloaded copy, follow the unblocking steps below. The interface can appear even if
@@ -78,17 +78,19 @@ trusted download instead.** Do not change this setting on a managed PC without y
   (**Display Links**), like the old CAS script; the root draws none. Display only.
 - **"Ignore Hidden / Frozen"** applies to model and animation export (including bones/armatures and their
   descendants); disable it to include them anyway.
-- Rigid meshes are linked to the node they follow. Meshes with a Skin modifier export as **flexi** (one
-  bone per vertex; vanilla RTW/RR) or **weighted** (two bones blended, the two strongest per vertex, any pair; REX, and also OG RTW
+- Rigid meshes are linked to the node they follow. Each mesh with a Skin modifier is checked on export: when
+  every vertex follows one bone it exports as **flexi** (one bone per vertex; vanilla RTW/RR), as soon as a vertex
+  has two or more bones it exports as **weighted** (two bones blended, the two strongest per vertex, any pair; REX, and also OG RTW
   via `model_flexi_m`, though only in a limited form there).
 - Collada / "Armature" scenes: every mesh is linked to the Armature and skinned; rigid meshes get a Skin
   modifier with one bone at full weight (meshes on the root itself are only linked, not skinned). A mesh
-  skinned fully to one bone round-trips as a rigid mesh.
+  skinned fully to one bone exports as a rigid mesh of that bone in engine / building scenes; unit (packed)
+  scenes keep it a flexi mesh.
 - User properties written on import / read on export:
   - **bones**: `cas_node_index`, `cas_base_pose` (game units), `cas_props`, `ForcePosition` / `SkipPosition`
     (v1's `InitialPosition` is used as a fallback when `cas_base_pose` is missing)
   - **root**: `cas_anim_format` (packed / scene) — the animation export format, set by the last import
-  - **meshes**: `cas_mesh_index`, `cas_kind` (rigid / flexi / weighted), `cas_alpha`, `cas_props`, `cas_group`
+  - **meshes**: `cas_mesh_index`, `cas_alpha`, `cas_props`, `cas_group`
 - Imported normals come in as plain smoothing groups when those reproduce the file's normals, so the mesh can
   still be re-smoothed (Smooth modifier, smoothing groups). Only meshes with custom normals get explicit normals,
   which override smoothing groups (Edit Normals > Reset clears them). Exported normals are the final Max normals
@@ -132,9 +134,10 @@ trusted download instead.** Do not change this setting on a managed PC without y
   `CAS_TYPE`, `EXPORT_DATE` and `EXPORTER`, with the name picked in the list below it. **Edit...** opens a
   dialog to add, remove, rename and reorder the names. The names, the picked one and the checkbox are
   remembered between Max sessions (`plugcfg\RexCas.ini`).
-- **Skinned meshes as** — "As imported" / "Flexi (vanilla)" / "Weighted (REX)": flexi is one bone per
-  vertex (works in vanilla RTW and RR); weighted blends the two strongest bones of each vertex (any pair, e.g. a bone and an ancestor) — supported by REX, and
-  also by OG RTW via `model_flexi_m`, though only in a limited form there.
+- **Skinned meshes** — no setting: each skinned mesh is checked on export. Flexi when every vertex follows one
+  bone (works in vanilla RTW and RR), weighted when a vertex has two or more bones: it blends the two strongest
+  bones of each vertex (any pair, e.g. a bone and an ancestor) — supported by REX, and also by OG RTW via
+  `model_flexi_m`, though only in a limited form there.
 - **Selected meshes only** — export only the current selection.
 - **Ignore Hidden / Frozen** — skip hidden/frozen meshes, bones and armatures (and their descendants).
 - **Auto Smooth** — recomputes smoothing groups by face angle before export, with an **Angle** spinner for the
@@ -152,6 +155,12 @@ trusted download instead.** Do not change this setting on a managed PC without y
   The dropdown under it picks the file names: **lod0..lod3 (RR)** (`name_lod0.cas` .. `name_lod3.cas`) or
   **high..lowest (OG)**, as in the original RTW files (`name_high.cas`, `name_med.cas`, `name_low.cas`,
   `name_lowest.cas`). A LOD suffix on the picked file name is replaced; the choice is kept between Max sessions.
+  **RR rules** follows the Remaster's LOD limits (kept between Max sessions):
+  - skinned meshes are written weighted (`model_flexi_m`, up to 2 bones per vertex) in LOD0: RR crashes on a
+    skinned LOD0 without one;
+  - skinned meshes are written flexi (1 bone per vertex, the strongest) in LOD1..3;
+  - a warning when a skinned model has more than 32751 vertices in a file, or a mesh of a static model has
+    (counted as in the file, i.e. after splitting by uv seams and hard normals).
 
 ### Animation import
 
@@ -238,5 +247,5 @@ trusted download instead.** Do not change this setting on a managed PC without y
 
 ## Version history
 
-See the revision history comment at the top of [`RTW_CAS_v2.ms`](RTW_CAS_v2.ms) for the full v1.0 → v2.0
+See the revision history comment at the top of [`RTW_CAS_v2.ms`](RTW_CAS_v2.ms) for the full v1.0 → v2.1
 changelog.
