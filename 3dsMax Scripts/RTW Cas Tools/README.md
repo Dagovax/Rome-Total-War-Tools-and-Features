@@ -23,7 +23,48 @@ Copy this folder's `RTW_CAS_v2.ms` and `RTWCas.dll` into your `3ds Max\scripts\R
 script (or drag it onto the viewport). The tool appears in the **Utilities** panel under the name shown by
 `RexCas_ToolName` (e.g. "RTW Cas Tools v2.0").
 
-- If `RTWCas.dll` is missing, the tool throws an error on load and the panel does not open.
+- If `RTWCas.dll` is missing, the library cannot load and the tool's functions will not work.
+- Before running a downloaded copy, follow the unblocking steps below. The interface can appear even if
+  Windows has blocked the library, leaving import/export unavailable.
+
+### Windows: unblock the downloaded library
+
+Only unblock files from a source you trust.
+
+1. Close 3ds Max. In File Explorer, open your installed tool folder
+   (for example, `C:\Program Files\Autodesk\3ds Max 2018\scripts\RTWCas\`). Right-click **RTWCas.dll**,
+   choose **Properties > General**, check **Unblock** if present, then click **Apply** and **OK**.
+2. Restart 3ds Max and run `RTW_CAS_v2.ms` again.
+
+If **Unblock** is absent, that alone does not mean you need to change any configuration. First use a
+local folder rather than a network share. If the error still specifically says **"An attempt was made to
+load an assembly from a network location"** and mentions **loadFromRemoteSources**, the optional fallback
+below may be needed.
+
+### Optional fallback: .NET remote-source loading
+
+**This changes the trust policy for assemblies loaded by 3ds Max, not just RTWCas. Prefer unblocking the
+trusted download instead.** Do not change this setting on a managed PC without your administrator's approval.
+
+1. Close 3ds Max. Open the folder containing **3dsmax.exe** in File Explorer. For a default 2015 install,
+   this is `C:\Program Files\Autodesk\3ds Max 2015\`; substitute your actual version and install location.
+2. Find **3dsmax.exe.config** next to that executable (not `3dsMax.ini`). Enable **File name extensions**
+   in Explorer if needed, and make a backup of the config file before editing it. If it is missing, ask
+   for support rather than creating a replacement.
+3. Open **Notepad as administrator**, choose **File > Open**, select **All files**, and open that exact
+   `3dsmax.exe.config` file. Inside its existing `<configuration>` element, add the following to the
+   existing `<runtime>` element, or add `<runtime>` if none exists:
+
+   ```xml
+   <runtime>
+     <loadFromRemoteSources enabled="true" />
+   </runtime>
+   ```
+
+   Do not replace the rest of the file or duplicate existing `<runtime>` or `<loadFromRemoteSources>`
+   elements; update the existing setting if present.
+4. Save the original `.config` file (not `.config.txt`), restart 3ds Max, and run the script again.
+   Restore your backup if Max no longer starts, and remove this setting if it does not resolve the issue.
 
 ## Scene conventions
 
